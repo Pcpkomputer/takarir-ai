@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Takarir AI — .ass Subtitle Translator</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #181b23;
+      --surface-2: #1f2430;
+      --border: #2a3040;
+      --text: #e6e9f0;
+      --text-muted: #939bb0;
+      --accent: #6366f1;
+      --accent-hover: #7578ff;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    .badge .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+    }
+
+    .badge.ok .dot {
+      background: var(--success);
+      box-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
+    }
+
+    .badge.ok {
+      color: var(--text);
+    }
+
+    .badge.warn .dot {
+      background: var(--warning);
+    }
+
+    .badge.err .dot {
+      background: var(--danger);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: var(--radius);
+      padding: 36px 20px;
+      text-align: center;
+      background: rgba(255, 255, 255, 0.015);
+      transition: border-color 0.15s ease, background 0.15s ease;
+      cursor: pointer;
+    }
+
+    .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(99, 102, 241, 0.08);
+    }
+
+    .dropzone-title {
+      font-size: 1rem;
+      font-weight: 600;
+      margin: 0 0 6px;
+    }
+
+    .dropzone-sub {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      margin: 0 0 16px;
+    }
+
+    .file-meta {
+      margin-top: 14px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+    }
+
+    .file-meta.visible {
+      display: flex;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      border-color: #3d465c;
+      background: #262c3b;
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-success {
+      background: #16a34a;
+      border-color: #16a34a;
+      color: #fff;
+    }
+
+    .btn-success:hover:not(:disabled) {
+      background: #15803d;
+      border-color: #15803d;
+    }
+
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.25);
+    }
+
+    .section-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .section-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .link-btn {
+      background: none;
+      border: none;
+      color: var(--accent-hover);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 4px 6px;
+    }
+
+    .link-btn:hover {
+      text-decoration: underline;
+    }
+
+    .styles-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .style-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 0.86rem;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.15s ease;
+    }
+
+    .style-chip:hover {
+      border-color: #3d465c;
+    }
+
+    .style-chip input {
+      accent-color: var(--accent);
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+    }
+
+    .style-count {
+      color: var(--text-muted);
+      font-size: 0.8rem;
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+
+    .summary-text {
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+
+    .progress-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .progress-bar-bg {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), #818cf8);
+      transition: width 0.25s ease;
+    }
+
+    .error-banner {
+      display: none;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fca5a5;
+      font-size: 0.88rem;
+    }
+
+    .error-banner.visible {
+      display: block;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      max-height: 520px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+
+    thead th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--surface-2);
+      color: var(--text-muted);
+      text-align: left;
+      font-weight: 600;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    tbody td {
+      padding: 9px 12px;
+      border-bottom: 1px solid rgba(42, 48, 64, 0.6);
+      vertical-align: top;
+      word-break: break-word;
+    }
+
+    tbody tr:hover {
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .col-id {
+      width: 58px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+      font-size: 0.8rem;
+    }
+
+    .col-speaker {
+      width: 140px;
+      color: #a5b4fc;
+      font-weight: 500;
+    }
+
+    .col-text {
+      width: 42%;
+      white-space: pre-wrap;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>Takarir AI</h1>
+        <p>Batch .ass subtitle translator to natural Indonesian</p>
+      </div>
+      <div id="backendBadge" class="badge">
+        <span class="dot"></span>
+        <span id="backendText">Checking backend...</span>
+      </div>
+    </header>
+
+    <section class="card">
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload .ass subtitle file">
+        <p class="dropzone-title">Drop your <code>.ass</code> subtitle file here</p>
+        <p class="dropzone-sub">or choose a file from your computer (max ~25 MB)</p>
+        <button id="pickFileBtn" type="button" class="btn">Choose .ass File</button>
+        <input id="fileInput" type="file" accept=".ass,text/plain" class="hidden" />
+      </div>
+
+      <div id="fileMeta" class="file-meta">
+        <div>
+          <strong id="fileNameLabel">subtitle.ass</strong>
+          <span id="fileStatsLabel" class="style-count"></span>
+        </div>
+        <button id="clearFileBtn" type="button" class="link-btn">Change file</button>
+      </div>
+    </section>
+
+    <section id="stylesCard" class="card hidden">
+      <div class="section-header">
+        <h2 class="section-title">Dialogue Styles</h2>
+        <div class="section-actions">
+          <button id="selectAllStylesBtn" type="button" class="link-btn">Select all</button>
+          <button id="selectDialogueOnlyBtn" type="button" class="link-btn">Dialogue only</button>
+        </div>
+      </div>
+      <div id="stylesGrid" class="styles-grid"></div>
+
+      <div class="controls-row">
+        <div id="selectionSummary" class="summary-text">0 lines selected for translation</div>
+        <div class="section-actions">
+          <button id="cancelBtn" type="button" class="btn btn-danger hidden">Cancel</button>
+          <button id="downloadBtn" type="button" class="btn btn-success hidden">Download .id.ass</button>
+          <button id="translateBtn" type="button" class="btn btn-primary" disabled>Translate to Indonesian</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="errorBanner" class="error-banner" role="alert"></div>
+
+    <section id="progressCard" class="card hidden">
+      <div class="progress-wrap">
+        <div class="progress-meta">
+          <span id="progressStatus">Preparing translation...</span>
+          <span id="progressNumbers">0 / 0 lines</span>
+        </div>
+        <div class="progress-bar-bg">
+          <div id="progressBarFill" class="progress-bar-fill"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="previewCard" class="card hidden">
+      <div class="section-header">
+        <h2 class="section-title">Live Translation Preview</h2>
+        <span id="previewCount" class="style-count">0 lines</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="col-id">#</th>
+              <th class="col-speaker">Speaker</th>
+              <th class="col-text">Original</th>
+              <th class="col-text">Indonesian</th>
+            </tr>
+          </thead>
+          <tbody id="previewBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const NON_DIALOGUE_PATTERN = /(?:^|[\s_-])(signs?|romaji|kanji|op|ed|karaoke|fx)(?:$|[\s_-])/i;
+
+    const state = {
+      filename: '',
+      content: '',
+      styles: [],
+      styleCounts: {},
+      totalDialogues: 0,
+      excludedStyles: new Set(),
+      translating: false,
+      abortController: null,
+      assContent: '',
+      outputFilename: '',
+      previewCount: 0,
+    };
+
+    const el = {
+      backendBadge: document.getElementById('backendBadge'),
+      backendText: document.getElementById('backendText'),
+      dropzone: document.getElementById('dropzone'),
+      pickFileBtn: document.getElementById('pickFileBtn'),
+      fileInput: document.getElementById('fileInput'),
+      fileMeta: document.getElementById('fileMeta'),
+      fileNameLabel: document.getElementById('fileNameLabel'),
+      fileStatsLabel: document.getElementById('fileStatsLabel'),
+      clearFileBtn: document.getElementById('clearFileBtn'),
+      stylesCard: document.getElementById('stylesCard'),
+      stylesGrid: document.getElementById('stylesGrid'),
+      selectAllStylesBtn: document.getElementById('selectAllStylesBtn'),
+      selectDialogueOnlyBtn: document.getElementById('selectDialogueOnlyBtn'),
+      selectionSummary: document.getElementById('selectionSummary'),
+      translateBtn: document.getElementById('translateBtn'),
+      cancelBtn: document.getElementById('cancelBtn'),
+      downloadBtn: document.getElementById('downloadBtn'),
+      errorBanner: document.getElementById('errorBanner'),
+      progressCard: document.getElementById('progressCard'),
+      progressStatus: document.getElementById('progressStatus'),
+      progressNumbers: document.getElementById('progressNumbers'),
+      progressBarFill: document.getElementById('progressBarFill'),
+      previewCard: document.getElementById('previewCard'),
+      previewCount: document.getElementById('previewCount'),
+      previewBody: document.getElementById('previewBody'),
+    };
+
+    function isNonDialogueStyle(styleName) {
+      return NON_DIALOGUE_PATTERN.test((styleName || '').trim());
+    }
+
+    function showError(message) {
+      el.errorBanner.textContent = message;
+      el.errorBanner.classList.add('visible');
+    }
+
+    function clearError() {
+      el.errorBanner.textContent = '';
+      el.errorBanner.classList.remove('visible');
+    }
+
+    async function fetchBackendStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        const backend = data && data.backend ? data.backend : {};
+
+        el.backendBadge.classList.remove('ok', 'warn', 'err');
+        if (backend.primary === 'agy') {
+          el.backendBadge.classList.add('ok');
+          el.backendText.textContent = 'Backend: agy CLI';
+        } else if (backend.primary === 'gemini-api') {
+          el.backendBadge.classList.add('ok');
+          el.backendText.textContent = 'Backend: Gemini API';
+        } else {
+          el.backendBadge.classList.add('warn');
+          el.backendText.textContent = 'No backend detected';
+        }
+      } catch {
+        el.backendBadge.classList.remove('ok', 'warn');
+        el.backendBadge.classList.add('err');
+        el.backendText.textContent = 'Server unreachable';
+      }
+    }
+
+    function updateSelectionSummary() {
+      let includedCount = 0;
+      for (const style of state.styles) {
+        if (!state.excludedStyles.has(style)) {
+          includedCount += state.styleCounts[style] || 0;
+        }
+      }
+      el.selectionSummary.textContent = `${includedCount} of ${state.totalDialogues} dialogue lines selected`;
+      el.translateBtn.disabled = state.translating || !state.content || includedCount === 0;
+    }
+
+    function renderStyles() {
+      el.stylesGrid.innerHTML = '';
+      for (const style of state.styles) {
+        const label = document.createElement('label');
+        label.className = 'style-chip';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = !state.excludedStyles.has(style);
+        checkbox.disabled = state.translating;
+        checkbox.addEventListener('change', () => {
+          if (checkbox.checked) {
+            state.excludedStyles.delete(style);
+          } else {
+            state.excludedStyles.add(style);
+          }
+          updateSelectionSummary();
+        });
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = style || '(empty)';
+
+        const countSpan = document.createElement('span');
+        countSpan.className = 'style-count';
+        countSpan.textContent = `(${state.styleCounts[style] || 0})`;
+
+        label.append(checkbox, nameSpan, countSpan);
+        el.stylesGrid.appendChild(label);
+      }
+      updateSelectionSummary();
+    }
+
+    async function handleFile(file) {
+      if (!file) return;
+      clearError();
+      el.downloadBtn.classList.add('hidden');
+      state.assContent = '';
+      state.outputFilename = '';
+
+      try {
+        const text = await file.text();
+        const res = await fetch('/api/parse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: text }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Failed to parse .ass file');
+        }
+
+        state.filename = file.name;
+        state.content = text;
+        state.styles = Array.isArray(data.styles) ? data.styles : [];
+        state.styleCounts = data.styleCounts || {};
+        state.totalDialogues = Number(data.totalDialogues) || 0;
+        state.excludedStyles = new Set(state.styles.filter(isNonDialogueStyle));
+
+        el.fileNameLabel.textContent = file.name;
+        el.fileStatsLabel.textContent = ` — ${state.totalDialogues} eligible lines, ${state.styles.length} styles`;
+        el.fileMeta.classList.add('visible');
+        el.stylesCard.classList.remove('hidden');
+
+        el.progressCard.classList.add('hidden');
+        el.previewCard.classList.add('hidden');
+        el.previewBody.innerHTML = '';
+        state.previewCount = 0;
+
+        renderStyles();
+      } catch (err) {
+        showError(err.message || 'Could not load subtitle file.');
+      }
+    }
+
+    function appendPreviewRows(items) {
+      if (!Array.isArray(items) || items.length === 0) return;
+      const frag = document.createDocumentFragment();
+      for (const item of items) {
+        const tr = document.createElement('tr');
+
+        const tdId = document.createElement('td');
+        tdId.className = 'col-id';
+        tdId.textContent = String(item.id);
+
+        const tdSpeaker = document.createElement('td');
+        tdSpeaker.className = 'col-speaker';
+        tdSpeaker.textContent = item.speaker || '—';
+
+        const tdOrig = document.createElement('td');
+        tdOrig.className = 'col-text';
+        tdOrig.textContent = item.originalText || '';
+
+        const tdTrans = document.createElement('td');
+        tdTrans.className = 'col-text';
+        tdTrans.textContent = item.translatedText || '';
+
+        tr.append(tdId, tdSpeaker, tdOrig, tdTrans);
+        frag.appendChild(tr);
+      }
+      el.previewBody.appendChild(frag);
+      state.previewCount += items.length;
+      el.previewCount.textContent = `${state.previewCount} lines`;
+    }
+
+    function setTranslatingState(isTranslating) {
+      state.translating = isTranslating;
+      el.translateBtn.disabled = isTranslating;
+      el.cancelBtn.classList.toggle('hidden', !isTranslating);
+      el.clearFileBtn.disabled = isTranslating;
+      el.selectAllStylesBtn.disabled = isTranslating;
+      el.selectDialogueOnlyBtn.disabled = isTranslating;
+      for (const input of el.stylesGrid.querySelectorAll('input[type="checkbox"]')) {
+        input.disabled = isTranslating;
+      }
+      if (!isTranslating) {
+        updateSelectionSummary();
+      }
+    }
+
+    function handleSseEvent(eventName, payload) {
+      if (eventName === 'start') {
+        el.progressStatus.textContent = payload.totalBatches
+          ? `Translating in ${payload.totalBatches} batch(es) (batch size ${payload.batchSize})...`
+          : 'No dialogue lines to translate.';
+        el.progressNumbers.textContent = `0 / ${payload.totalLines} lines`;
+        el.progressBarFill.style.width = '0%';
+      } else if (eventName === 'progress') {
+        const pct = payload.totalLines > 0
+          ? Math.round((payload.completedLines / payload.totalLines) * 100)
+          : 100;
+        el.progressStatus.textContent = `Batch ${payload.batchIndex} of ${payload.totalBatches} complete (${pct}%)`;
+        el.progressNumbers.textContent = `${payload.completedLines} / ${payload.totalLines} lines`;
+        el.progressBarFill.style.width = `${pct}%`;
+        el.previewCard.classList.remove('hidden');
+        appendPreviewRows(payload.items);
+      } else if (eventName === 'complete') {
+        state.assContent = payload.assContent || '';
+        state.outputFilename = payload.outputFilename || 'subtitle.id.ass';
+        el.progressStatus.textContent = 'Translation complete!';
+        el.progressBarFill.style.width = '100%';
+        el.downloadBtn.classList.remove('hidden');
+      } else if (eventName === 'error') {
+        showError(payload.message || 'Translation failed.');
+        el.progressStatus.textContent = 'Translation failed';
+      }
+    }
+
+    async function startTranslation() {
+      if (!state.content || state.translating) return;
+      clearError();
+
+      state.assContent = '';
+      state.outputFilename = '';
+      state.previewCount = 0;
+      el.previewBody.innerHTML = '';
+      el.previewCount.textContent = '0 lines';
+      el.downloadBtn.classList.add('hidden');
+      el.progressCard.classList.remove('hidden');
+      el.previewCard.classList.add('hidden');
+      el.progressStatus.textContent = 'Connecting...';
+      el.progressNumbers.textContent = '0 / 0 lines';
+      el.progressBarFill.style.width = '0%';
+
+      const abortController = new AbortController();
+      state.abortController = abortController;
+      setTranslatingState(true);
+
+      try {
+        const res = await fetch('/translate-stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            content: state.content,
+            excludedStyles: Array.from(state.excludedStyles),
+            filename: state.filename || 'subtitle.ass',
+          }),
+          signal: abortController.signal,
+        });
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `Request failed (${res.status})`);
+        }
+
+        if (!res.body) {
+          throw new Error('Streaming is not supported in this browser.');
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const blocks = buffer.split(/\r?\n\r?\n/);
+          buffer = blocks.pop() || '';
+
+          for (const block of blocks) {
+            if (!block.trim()) continue;
+            let eventName = 'message';
+            const dataLines = [];
+            for (const line of block.split(/\r?\n/)) {
+              if (line.startsWith('event:')) {
+                eventName = line.slice(6).trim();
+              } else if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).trim());
+              }
+            }
+            if (dataLines.length > 0) {
+              const payload = JSON.parse(dataLines.join('\n'));
+              handleSseEvent(eventName, payload);
+            }
+          }
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          el.progressStatus.textContent = 'Translation cancelled.';
+        } else {
+          showError(err.message || 'Translation stream error.');
+          el.progressStatus.textContent = 'Translation failed';
+        }
+      } finally {
+        state.abortController = null;
+        setTranslatingState(false);
+      }
+    }
+
+    el.pickFileBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      el.fileInput.click();
+    });
+
+    el.dropzone.addEventListener('click', () => {
+      el.fileInput.click();
+    });
+
+    el.dropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        el.fileInput.click();
+      }
+    });
+
+    el.fileInput.addEventListener('change', () => {
+      if (el.fileInput.files && el.fileInput.files[0]) {
+        handleFile(el.fileInput.files[0]);
+      }
+      el.fileInput.value = '';
+    });
+
+    el.dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      el.dropzone.classList.add('dragover');
+    });
+
+    el.dropzone.addEventListener('dragleave', () => {
+      el.dropzone.classList.remove('dragover');
+    });
+
+    el.dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      el.dropzone.classList.remove('dragover');
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleFile(file);
+    });
+
+    el.clearFileBtn.addEventListener('click', () => {
+      el.fileInput.click();
+    });
+
+    el.selectAllStylesBtn.addEventListener('click', () => {
+      state.excludedStyles.clear();
+      renderStyles();
+    });
+
+    el.selectDialogueOnlyBtn.addEventListener('click', () => {
+      state.excludedStyles = new Set(state.styles.filter(isNonDialogueStyle));
+      renderStyles();
+    });
+
+    el.translateBtn.addEventListener('click', startTranslation);
+
+    el.cancelBtn.addEventListener('click', () => {
+      if (state.abortController) {
+        state.abortController.abort();
+      }
+    });
+
+    el.downloadBtn.addEventListener('click', () => {
+      if (!state.assContent) return;
+      const blob = new Blob([state.assContent], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = state.outputFilename || 'subtitle.id.ass';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
+
+    fetchBackendStatus();
+  </script>
+</body>
+</html>
