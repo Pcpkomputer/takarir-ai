@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
+const IS_WINDOWS = process.platform === 'win32';
 const DEFAULT_BATCH_SIZE = 70;
 const MIN_BATCH_SIZE = 60;
 const MAX_BATCH_SIZE = 80;
@@ -16,12 +17,15 @@ const GEMINI_API_URL =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
 
 /**
- * Check if a file path exists and is executable.
+ * Check if a file path exists and is executable (or a regular file on Windows).
  * @param {string} filePath
  * @returns {boolean}
  */
 function isExecutable(filePath) {
   try {
+    if (IS_WINDOWS) {
+      return fs.statSync(filePath).isFile();
+    }
     fs.accessSync(filePath, fs.constants.X_OK);
     return true;
   } catch {
@@ -30,11 +34,45 @@ function isExecutable(filePath) {
 }
 
 /**
- * Locate a CLI binary on PATH or in common macOS/Linux install directories.
+ * Locate a CLI binary on PATH or in common OS install directories.
  * @param {string} name
  * @returns {string | null}
  */
 function findCli(name) {
+  const home = os.homedir();
+
+  if (IS_WINDOWS) {
+    const res = spawnSync('where', [name], { encoding: 'utf8', timeout: 2000 });
+    if (res.status === 0 && res.stdout) {
+      const lines = res.stdout
+        .trim()
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && isExecutable(l));
+      const preferred = lines.find((l) => /\.(exe|cmd)$/i.test(l));
+      if (preferred) return preferred;
+      if (lines[0]) return lines[0];
+    }
+
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const winCandidates = [
+      path.join(localAppData, 'Programs', name, `${name}.exe`),
+      path.join(localAppData, name, `${name}.exe`),
+      path.join(appData, 'npm', `${name}.cmd`),
+      path.join(home, '.local', 'bin', `${name}.exe`),
+      path.join(home, '.local', 'bin', `${name}.cmd`),
+    ];
+
+    for (const candidate of winCandidates) {
+      if (isExecutable(candidate)) {
+        return candidate;
+      }
+    }
+
+    return null;
+  }
+
   const res = spawnSync('which', [name], { encoding: 'utf8', timeout: 2000 });
   if (res.status === 0 && res.stdout) {
     const first = res.stdout.trim().split(/\r?\n/)[0];
@@ -43,7 +81,6 @@ function findCli(name) {
     }
   }
 
-  const home = os.homedir();
   const candidates = [
     path.join('/opt/homebrew/bin', name),
     path.join('/usr/local/bin', name),
@@ -247,6 +284,7 @@ function runCli(cmd, args, opts = {}) {
     const useStdin = typeof stdin === 'string';
     const child = spawn(cmd, args, {
       stdio: [useStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      shell: IS_WINDOWS && /\.(cmd|bat)$/i.test(cmd),
     });
 
     let stdout = '';
@@ -316,6 +354,57 @@ function runCli(cmd, args, opts = {}) {
 }
 
 /**
+ * Single-quote a string for PowerShell.
+ * @param {string} str
+ * @returns {string}
+ */
+function psSingleQuote(str) {
+  return `'${String(str).replace(/'/g, "''")}'`;
+}
+
+/**
+ * On Windows, write prompt to a temp UTF-8 file and invoke CLI via PowerShell
+ * to avoid cmd.exe's 8,191-char limit and quoting issues.
+ * @param {string} cliPath
+ * @param {string} prompt
+ * @param {Array<string | symbol>} argTemplate - Use PROMPT_PLACEHOLDER for $prompt
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<string>}
+ */
+const PROMPT_PLACEHOLDER = Symbol('prompt');
+
+async function runWindowsPsWithPrompt(cliPath, prompt, argTemplate, signal) {
+  const tmpFile = path.join(
+    os.tmpdir(),
+    `takarir-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`
+  );
+  fs.writeFileSync(tmpFile, prompt, 'utf8');
+
+  try {
+    const psArgs = argTemplate.map((a) =>
+      a === PROMPT_PLACEHOLDER ? '$prompt' : psSingleQuote(a)
+    );
+    const psCmd = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      `$prompt = [System.IO.File]::ReadAllText(${psSingleQuote(tmpFile)}, [System.Text.Encoding]::UTF8)`,
+      `& ${psSingleQuote(cliPath)} ${psArgs.join(' ')}`,
+    ].join('; ');
+
+    return await runCli(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
+      { signal }
+    );
+  } finally {
+    try {
+      fs.rmSync(tmpFile, { force: true });
+    } catch {
+      // Ignore cleanup failure
+    }
+  }
+}
+
+/**
  * Call `agy` CLI in headless print mode.
  * @param {string} prompt
  * @param {{ model?: string, signal?: AbortSignal }} [options]
@@ -329,6 +418,15 @@ function callAgy(prompt, options = {}) {
       ? m
       : DEFAULT_AGY_MODEL;
   const bin = findCli('agy') || 'agy';
+
+  if (IS_WINDOWS) {
+    return runWindowsPsWithPrompt(
+      bin,
+      prompt,
+      ['--model', effectiveModel, '-p', PROMPT_PLACEHOLDER, '--output-format', 'text', '--disable-slash-commands'],
+      signal
+    );
+  }
 
   return runCli(
     bin,
@@ -347,8 +445,16 @@ function callClaude(prompt, options = {}) {
   const { model, signal } = options;
   const m = resolveModel(model);
   const bin = findCli('claude') || 'claude';
-  const args = ['-p', prompt, '--output-format', 'text', '--tools', '', '--no-session-persistence'];
 
+  if (IS_WINDOWS) {
+    const template = ['-p', PROMPT_PLACEHOLDER, '--output-format', 'text', '--tools', '', '--no-session-persistence'];
+    if (m && isClaudeModel(m)) {
+      template.push('--model', m);
+    }
+    return runWindowsPsWithPrompt(bin, prompt, template, signal);
+  }
+
+  const args = ['-p', prompt, '--output-format', 'text', '--tools', '', '--no-session-persistence'];
   if (m && isClaudeModel(m)) {
     args.push('--model', m);
   }
@@ -386,8 +492,16 @@ function callGeminiCli(prompt, options = {}) {
   const { model, signal } = options;
   const m = resolveModel(model);
   const bin = findCli('gemini') || 'gemini';
-  const args = ['-p', prompt];
 
+  if (IS_WINDOWS) {
+    const template = ['-p', PROMPT_PLACEHOLDER];
+    if (m && isGeminiCliModel(m)) {
+      template.push('-m', m);
+    }
+    return runWindowsPsWithPrompt(bin, prompt, template, signal);
+  }
+
+  const args = ['-p', prompt];
   if (m && isGeminiCliModel(m)) {
     args.push('-m', m);
   }
