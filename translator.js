@@ -1,31 +1,90 @@
 'use strict';
 
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
 const DEFAULT_BATCH_SIZE = 70;
 const MIN_BATCH_SIZE = 60;
 const MAX_BATCH_SIZE = 80;
 const MAX_ATTEMPTS = 3;
+const CONTEXT_WINDOW_SIZE = 8;
 const DEFAULT_AGY_MODEL = process.env.AGY_MODEL || 'gemini-4-neon-low';
+const PROVIDERS = ['auto', 'agy', 'claude', 'codex', 'gemini', 'gemini-api'];
 const GEMINI_API_URL =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
 
 /**
- * Check synchronously whether a CLI binary exists on PATH.
- * @param {string} cmd
+ * Check if a file path exists and is executable.
+ * @param {string} filePath
  * @returns {boolean}
  */
-function hasCommand(cmd) {
-  const res = spawnSync('which', [cmd], { stdio: 'ignore', timeout: 2000 });
-  return res.status === 0;
+function isExecutable(filePath) {
+  try {
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Locate a CLI binary on PATH or in common macOS/Linux install directories.
+ * @param {string} name
+ * @returns {string | null}
+ */
+function findCli(name) {
+  const res = spawnSync('which', [name], { encoding: 'utf8', timeout: 2000 });
+  if (res.status === 0 && res.stdout) {
+    const first = res.stdout.trim().split(/\r?\n/)[0];
+    if (first && isExecutable(first)) {
+      return first;
+    }
+  }
+
+  const home = os.homedir();
+  const candidates = [
+    path.join('/opt/homebrew/bin', name),
+    path.join('/usr/local/bin', name),
+    path.join(home, '.local/bin', name),
+    path.join(home, '.npm-global/bin', name),
+  ];
+
+  for (const candidate of candidates) {
+    if (isExecutable(candidate)) {
+      return candidate;
+    }
+  }
+
+  return null;
 }
 
 /**
  * Detect available translation backends synchronously.
- * @returns {{ primary: 'agy' | 'gemini-api' | 'none', hasAgy: boolean, hasGeminiKey: boolean, model: string | null }}
+ * @returns {{
+ *   primary: 'agy' | 'claude' | 'codex' | 'gemini' | 'gemini-api' | 'none',
+ *   hasAgy: boolean,
+ *   hasClaude: boolean,
+ *   hasCodex: boolean,
+ *   hasGeminiCli: boolean,
+ *   hasGeminiKey: boolean,
+ *   clis: { agy: string | null, claude: string | null, codex: string | null, gemini: string | null },
+ *   model: string | null
+ * }}
  */
 function detectBackend() {
-  const hasAgy = hasCommand('agy');
+  const clis = {
+    agy: findCli('agy'),
+    claude: findCli('claude'),
+    codex: findCli('codex'),
+    gemini: findCli('gemini'),
+  };
+
+  const hasAgy = Boolean(clis.agy);
+  const hasClaude = Boolean(clis.claude);
+  const hasCodex = Boolean(clis.codex);
+  const hasGeminiCli = Boolean(clis.gemini);
   const hasGeminiKey = Boolean(
     process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()
   );
@@ -33,6 +92,12 @@ function detectBackend() {
   let primary = 'none';
   if (hasAgy) {
     primary = 'agy';
+  } else if (hasClaude) {
+    primary = 'claude';
+  } else if (hasCodex) {
+    primary = 'codex';
+  } else if (hasGeminiCli) {
+    primary = 'gemini';
   } else if (hasGeminiKey) {
     primary = 'gemini-api';
   }
@@ -40,9 +105,64 @@ function detectBackend() {
   return {
     primary,
     hasAgy,
+    hasClaude,
+    hasCodex,
+    hasGeminiCli,
     hasGeminiKey,
+    clis,
     model: hasAgy ? DEFAULT_AGY_MODEL : null,
   };
+}
+
+/**
+ * Model compatibility helpers (matching aegisub-plugin/takarir-ai.lua).
+ */
+function isAgyModel(model) {
+  const m = String(model || '').trim().toLowerCase();
+  return (
+    m.startsWith('gemini-4-') ||
+    m.startsWith('claude-sonnet-5-') ||
+    m.startsWith('claude-opus-5-')
+  );
+}
+
+function isClaudeModel(model) {
+  const m = String(model || '').trim().toLowerCase();
+  if (!m || isAgyModel(m)) return false;
+  return m === 'haiku' || m === 'sonnet' || m === 'opus' || m.startsWith('claude-');
+}
+
+function isCodexModel(model) {
+  const m = String(model || '').trim().toLowerCase();
+  return /^gpt-/.test(m) || /^o[134]-/.test(m) || m === 'codex-mini-latest';
+}
+
+function isGeminiCliModel(model) {
+  const m = String(model || '').trim().toLowerCase();
+  return (
+    m === 'flash' ||
+    m === 'flash-lite' ||
+    m === 'pro' ||
+    m === 'auto' ||
+    (m.startsWith('gemini-') && !m.startsWith('gemini-4-'))
+  );
+}
+
+/**
+ * Normalize a model string or preset label (e.g. "agy: gemini-4-neon-low" -> "gemini-4-neon-low").
+ * @param {string} [model]
+ * @returns {string}
+ */
+function resolveModel(model) {
+  const trimmed = String(model || '').trim();
+  if (!trimmed || trimmed === 'Auto (Provider Default)' || trimmed === 'Custom (use box below)') {
+    return '';
+  }
+  const colonIdx = trimmed.indexOf(': ');
+  if (colonIdx !== -1) {
+    return trimmed.slice(colonIdx + 2).trim();
+  }
+  return trimmed;
 }
 
 /**
@@ -62,16 +182,19 @@ function createAbortError(signal) {
 /**
  * Build the translation prompt for a batch of subtitle dialogue items.
  * @param {Array<{ id: number, speaker?: string, text: string }>} batch
+ * @param {{ context?: Array<{ speaker?: string, original: string, translated: string }>, glossary?: string }} [options]
  * @returns {string}
  */
-function buildPrompt(batch) {
+function buildPrompt(batch, options = {}) {
+  const { context = [], glossary = '' } = options;
+
   const payload = batch.map((item) => ({
     id: item.id,
     speaker: item.speaker || '',
     text: item.text,
   }));
 
-  return [
+  const parts = [
     'You are a professional anime and media subtitle translator.',
     'Translate each item\'s "text" field into natural, idiomatic Indonesian suited for anime/media viewers.',
     '',
@@ -82,29 +205,48 @@ function buildPrompt(batch) {
     '4. Do NOT translate speaker names or add explanations.',
     '5. Output ONLY a raw JSON array of objects with the exact shape: [{"id": number, "text": string}].',
     '6. Do NOT wrap the output in markdown code fences (no ```json or ```) and do NOT include any text before or after the JSON array.',
-    '',
-    'Input JSON:',
-    JSON.stringify(payload),
-  ].join('\n');
+  ];
+
+  const cleanGlossary = String(glossary || '').trim();
+  if (cleanGlossary) {
+    parts.push(
+      '',
+      'Glossary / Character Notes (follow these terms, pronouns, and character notes consistently):',
+      cleanGlossary
+    );
+  }
+
+  if (Array.isArray(context) && context.length > 0) {
+    parts.push(
+      '',
+      'Previous Context (READ-ONLY reference from the preceding lines for pronoun/honorific/term consistency — do NOT include these context items in your output JSON array):',
+      JSON.stringify(context)
+    );
+  }
+
+  parts.push('', 'Input JSON:', JSON.stringify(payload));
+
+  return parts.join('\n');
 }
 
 /**
- * Run a CLI command and capture stdout as a string, supporting AbortSignal.
+ * Run a CLI command and capture stdout as a string, supporting AbortSignal and optional stdin.
  * @param {string} cmd
  * @param {string[]} args
- * @param {{ signal?: AbortSignal, timeoutMs?: number }} [opts]
+ * @param {{ signal?: AbortSignal, timeoutMs?: number, stdin?: string }} [opts]
  * @returns {Promise<string>}
  */
 function runCli(cmd, args, opts = {}) {
-  const { signal, timeoutMs = 180000 } = opts;
+  const { signal, timeoutMs = 180000, stdin } = opts;
 
   if (signal && signal.aborted) {
     return Promise.reject(createAbortError(signal));
   }
 
   return new Promise((resolve, reject) => {
+    const useStdin = typeof stdin === 'string';
     const child = spawn(cmd, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [useStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
 
     let stdout = '';
@@ -166,41 +308,101 @@ function runCli(cmd, args, opts = {}) {
         finishReject(new Error(`${cmd} failed (${code}): ${msg}`));
       }
     });
+
+    if (useStdin) {
+      child.stdin.end(stdin);
+    }
   });
 }
 
 /**
  * Call `agy` CLI in headless print mode.
  * @param {string} prompt
- * @param {AbortSignal} [signal]
- * @param {string} [model]
+ * @param {{ model?: string, signal?: AbortSignal }} [options]
  * @returns {Promise<string>}
  */
-function callAgy(prompt, signal, model = DEFAULT_AGY_MODEL) {
+function callAgy(prompt, options = {}) {
+  const { model, signal } = options;
+  const m = resolveModel(model);
+  const effectiveModel =
+    m && !isClaudeModel(m) && !isCodexModel(m) && !isGeminiCliModel(m)
+      ? m
+      : DEFAULT_AGY_MODEL;
+  const bin = findCli('agy') || 'agy';
+
   return runCli(
-    'agy',
-    ['--model', model, '-p', prompt, '--output-format', 'text', '--disable-slash-commands'],
+    bin,
+    ['--model', effectiveModel, '-p', prompt, '--output-format', 'text', '--disable-slash-commands'],
     { signal }
   );
 }
 
 /**
- * Call `gemini` CLI if installed.
+ * Call `claude` CLI in headless print mode.
  * @param {string} prompt
- * @param {AbortSignal} [signal]
+ * @param {{ model?: string, signal?: AbortSignal }} [options]
  * @returns {Promise<string>}
  */
-function callGeminiCli(prompt, signal) {
-  return runCli('gemini', ['-p', prompt], { signal });
+function callClaude(prompt, options = {}) {
+  const { model, signal } = options;
+  const m = resolveModel(model);
+  const bin = findCli('claude') || 'claude';
+  const args = ['-p', prompt, '--output-format', 'text', '--tools', '', '--no-session-persistence'];
+
+  if (m && isClaudeModel(m)) {
+    args.push('--model', m);
+  }
+
+  return runCli(bin, args, { signal });
+}
+
+/**
+ * Call `codex` CLI in non-interactive exec mode via stdin.
+ * @param {string} prompt
+ * @param {{ model?: string, signal?: AbortSignal }} [options]
+ * @returns {Promise<string>}
+ */
+function callCodex(prompt, options = {}) {
+  const { model, signal } = options;
+  const m = resolveModel(model);
+  const bin = findCli('codex') || 'codex';
+  const args = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check'];
+
+  if (m && isCodexModel(m)) {
+    args.push('-m', m);
+  }
+  args.push('-');
+
+  return runCli(bin, args, { signal, stdin: prompt });
+}
+
+/**
+ * Call `gemini` CLI if installed.
+ * @param {string} prompt
+ * @param {{ model?: string, signal?: AbortSignal }} [options]
+ * @returns {Promise<string>}
+ */
+function callGeminiCli(prompt, options = {}) {
+  const { model, signal } = options;
+  const m = resolveModel(model);
+  const bin = findCli('gemini') || 'gemini';
+  const args = ['-p', prompt];
+
+  if (m && isGeminiCliModel(m)) {
+    args.push('-m', m);
+  }
+
+  return runCli(bin, args, { signal });
 }
 
 /**
  * Call Gemini REST API directly via built-in fetch.
  * @param {string} prompt
- * @param {AbortSignal} [signal]
+ * @param {{ signal?: AbortSignal } | AbortSignal} [options]
  * @returns {Promise<string>}
  */
-async function callGeminiApi(prompt, signal) {
+async function callGeminiApi(prompt, options = {}) {
+  const signal = options && 'aborted' in options ? options : options?.signal;
   const apiKey = process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not set');
@@ -235,66 +437,63 @@ async function callGeminiApi(prompt, signal) {
 }
 
 /**
- * Execute prompt against the selected backend with automatic fallback.
+ * Execute prompt against the selected provider with automatic fallback when provider is 'auto'.
  * @param {string} prompt
- * @param {{ backend?: string, signal?: AbortSignal }} [options]
+ * @param {{ provider?: string, backend?: string, model?: string, signal?: AbortSignal }} [options]
  * @returns {Promise<string>}
  */
 async function invokeBackend(prompt, options = {}) {
-  const { backend, signal, model } = options;
+  const { provider: rawProvider, backend, model = DEFAULT_AGY_MODEL, signal } = options;
+  const provider = rawProvider || backend || 'auto';
 
   if (signal && signal.aborted) {
     throw createAbortError(signal);
   }
 
-  if (backend === 'gemini-api') {
-    return callGeminiApi(prompt, signal);
+  if (provider === 'agy') {
+    return callAgy(prompt, { model, signal });
+  }
+  if (provider === 'claude') {
+    return callClaude(prompt, { model, signal });
+  }
+  if (provider === 'codex') {
+    return callCodex(prompt, { model, signal });
+  }
+  if (provider === 'gemini' || provider === 'gemini-cli') {
+    return callGeminiCli(prompt, { model, signal });
+  }
+  if (provider === 'gemini-api') {
+    return callGeminiApi(prompt, { signal });
   }
 
-  if (backend === 'gemini-cli') {
-    return callGeminiCli(prompt, signal);
-  }
-
+  // Auto mode: try agy -> claude -> codex -> gemini -> gemini-api
   const errors = [];
+  const attempts = [
+    { name: 'agy', available: () => Boolean(findCli('agy')), fn: () => callAgy(prompt, { model, signal }) },
+    { name: 'claude', available: () => Boolean(findCli('claude')), fn: () => callClaude(prompt, { model, signal }) },
+    { name: 'codex', available: () => Boolean(findCli('codex')), fn: () => callCodex(prompt, { model, signal }) },
+    { name: 'gemini', available: () => Boolean(findCli('gemini')), fn: () => callGeminiCli(prompt, { model, signal }) },
+    {
+      name: 'gemini-api',
+      available: () => Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+      fn: () => callGeminiApi(prompt, { signal }),
+    },
+  ];
 
-  // Primary: agy CLI
-  if (!backend || backend === 'agy') {
-    if (hasCommand('agy')) {
-      try {
-        return await callAgy(prompt, signal, model);
-      } catch (err) {
-        if (err.name === 'AbortError' || signal?.aborted) throw err;
-        errors.push(`agy: ${err.message}`);
-      }
-    } else if (backend === 'agy') {
-      errors.push('agy: command not found');
-    }
-  }
-
-  // Fallback 1: gemini CLI
-  if (hasCommand('gemini')) {
+  for (const step of attempts) {
+    if (!step.available()) continue;
     try {
-      return await callGeminiCli(prompt, signal);
+      return await step.fn();
     } catch (err) {
       if (err.name === 'AbortError' || signal?.aborted) throw err;
-      errors.push(`gemini-cli: ${err.message}`);
-    }
-  }
-
-  // Fallback 2: Gemini REST API via GEMINI_API_KEY
-  if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) {
-    try {
-      return await callGeminiApi(prompt, signal);
-    } catch (err) {
-      if (err.name === 'AbortError' || signal?.aborted) throw err;
-      errors.push(`gemini-api: ${err.message}`);
+      errors.push(`${step.name}: ${err.message}`);
     }
   }
 
   throw new Error(
     errors.length > 0
       ? `All translation backends failed: ${errors.join(' | ')}`
-      : 'No translation backend available (install agy CLI or set GEMINI_API_KEY)'
+      : 'No translation backend available (install agy/claude/codex/gemini CLI or set GEMINI_API_KEY)'
   );
 }
 
@@ -361,7 +560,7 @@ function validateBatchResult(parsed, batch) {
 /**
  * Translate a single batch of dialogue items, retrying up to 2 times (3 attempts total).
  * @param {Array<{ id: number, speaker?: string, text: string }>} batch
- * @param {{ backend?: string, signal?: AbortSignal }} [options]
+ * @param {{ provider?: string, backend?: string, model?: string, glossary?: string, context?: Array, signal?: AbortSignal }} [options]
  * @returns {Promise<Array<{ id: number, text: string }>>}
  */
 async function translateBatch(batch, options = {}) {
@@ -372,8 +571,8 @@ async function translateBatch(batch, options = {}) {
     return [];
   }
 
-  const { signal } = options;
-  const prompt = buildPrompt(batch);
+  const { glossary = '', context = [], signal } = options;
+  const prompt = buildPrompt(batch, { context, glossary });
   let lastError;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -399,9 +598,10 @@ async function translateBatch(batch, options = {}) {
 }
 
 /**
- * Translate all dialogue items sequentially in chunks of 60-80 lines.
+ * Translate all dialogue items sequentially in chunks of 60-80 lines,
+ * passing a sliding window of the last 8 translated lines as context.
  * @param {Array<{ id: number, speaker?: string, text: string }>} dialogues
- * @param {{ batchSize?: number, backend?: string, onProgress?: Function, signal?: AbortSignal }} [options]
+ * @param {{ batchSize?: number, provider?: string, backend?: string, model?: string, glossary?: string, onProgress?: Function, signal?: AbortSignal }} [options]
  * @returns {Promise<Array<{ id: number, text: string }>>}
  */
 async function translateAll(dialogues, options = {}) {
@@ -416,7 +616,10 @@ async function translateAll(dialogues, options = {}) {
 
   const {
     batchSize = DEFAULT_BATCH_SIZE,
+    provider = 'auto',
     backend,
+    model = DEFAULT_AGY_MODEL,
+    glossary = '',
     onProgress,
     signal,
   } = options;
@@ -434,6 +637,7 @@ async function translateAll(dialogues, options = {}) {
 
   const totalBatches = batches.length;
   const allResults = [];
+  let slidingContext = [];
 
   for (let batchIndex = 0; batchIndex < totalBatches; batchIndex++) {
     if (signal && signal.aborted) {
@@ -441,8 +645,22 @@ async function translateAll(dialogues, options = {}) {
     }
 
     const batch = batches[batchIndex];
-    const results = await translateBatch(batch, { backend, signal });
+    const results = await translateBatch(batch, {
+      provider: provider || backend || 'auto',
+      model,
+      glossary,
+      context: slidingContext,
+      signal,
+    });
     allResults.push(...results);
+
+    // Keep last 8 translated lines as read-only context for the next batch
+    const tailStart = Math.max(0, batch.length - CONTEXT_WINDOW_SIZE);
+    slidingContext = batch.slice(tailStart).map((item, idx) => ({
+      speaker: item.speaker || '',
+      original: item.text,
+      translated: results[tailStart + idx].text,
+    }));
 
     if (typeof onProgress === 'function') {
       onProgress({
@@ -461,7 +679,19 @@ async function translateAll(dialogues, options = {}) {
 module.exports = {
   DEFAULT_BATCH_SIZE,
   DEFAULT_AGY_MODEL,
+  PROVIDERS,
   detectBackend,
+  buildPrompt,
+  resolveModel,
+  isAgyModel,
+  isClaudeModel,
+  isCodexModel,
+  isGeminiCliModel,
+  callAgy,
+  callClaude,
+  callCodex,
+  callGeminiCli,
+  callGeminiApi,
   translateBatch,
   translateAll,
 };

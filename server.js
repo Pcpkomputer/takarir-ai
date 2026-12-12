@@ -131,6 +131,9 @@ async function handleTranslateStream(req, res) {
 
   const excludedStyles = Array.isArray(body.excludedStyles) ? body.excludedStyles : [];
   const outputFilename = buildOutputFilename(body.filename);
+  const provider = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : 'auto';
+  const model = typeof body.model === 'string' ? body.model.trim() : '';
+  const glossary = typeof body.glossary === 'string' ? body.glossary : '';
 
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -176,6 +179,9 @@ async function handleTranslateStream(req, res) {
 
     const allTranslated = await translateAll(extracted, {
       batchSize,
+      provider,
+      model,
+      glossary,
       signal: abortController.signal,
       onProgress: ({ batchIndex, totalBatches: tb, completedLines, totalLines: tl, results }) => {
         const items = (results || []).map((r) => {
@@ -213,6 +219,37 @@ async function handleTranslateStream(req, res) {
   }
 }
 
+async function handlePostApply(req, res) {
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    sendJson(res, err.statusCode || 400, { error: err.message });
+    return;
+  }
+
+  if (!body || typeof body.content !== 'string' || !body.content.trim()) {
+    sendJson(res, 400, { error: 'Missing or empty "content" field' });
+    return;
+  }
+
+  if (!Array.isArray(body.translations)) {
+    sendJson(res, 400, { error: 'Missing or invalid "translations" array' });
+    return;
+  }
+
+  const excludedStyles = Array.isArray(body.excludedStyles) ? body.excludedStyles : [];
+
+  try {
+    const { ast } = parseAss(body.content);
+    const extracted = extractDialogues(ast, excludedStyles);
+    const assContent = applyTranslations(ast, extracted, body.translations);
+    sendJson(res, 200, { assContent });
+  } catch (err) {
+    sendJson(res, 400, { error: err.message || 'Failed to apply translations' });
+  }
+}
+
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
 
@@ -228,6 +265,11 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'POST' && urlPath === '/api/parse') {
     handlePostParse(req, res);
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/apply') {
+    handlePostApply(req, res);
     return;
   }
 

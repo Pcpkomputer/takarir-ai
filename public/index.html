@@ -36,7 +36,7 @@
     }
 
     .container {
-      max-width: 1120px;
+      max-width: 1160px;
       margin: 0 auto;
       padding: 28px 20px 64px;
       display: flex;
@@ -91,6 +91,7 @@
       height: 8px;
       border-radius: 50%;
       background: var(--text-muted);
+      flex-shrink: 0;
     }
 
     .badge.ok .dot {
@@ -120,7 +121,7 @@
     .dropzone {
       border: 2px dashed var(--border);
       border-radius: var(--radius);
-      padding: 36px 20px;
+      padding: 32px 20px;
       text-align: center;
       background: rgba(255, 255, 255, 0.015);
       transition: border-color 0.15s ease, background 0.15s ease;
@@ -252,8 +253,13 @@
       padding: 4px 6px;
     }
 
-    .link-btn:hover {
+    .link-btn:hover:not(:disabled) {
       text-decoration: underline;
+    }
+
+    .link-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
     }
 
     .styles-grid {
@@ -290,6 +296,71 @@
     .style-count {
       color: var(--text-muted);
       font-size: 0.8rem;
+    }
+
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+
+    @media (max-width: 820px) {
+      .settings-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field-full {
+      grid-column: 1 / -1;
+    }
+
+    .field label {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .input,
+    .select,
+    .textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.88rem;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+
+    .input:focus,
+    .select:focus,
+    .textarea:focus {
+      border-color: var(--accent);
+    }
+
+    .input:disabled,
+    .select:disabled,
+    .textarea:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .textarea {
+      resize: vertical;
+      min-height: 62px;
+      line-height: 1.4;
     }
 
     .controls-row {
@@ -356,7 +427,7 @@
 
     .table-wrap {
       overflow-x: auto;
-      max-height: 520px;
+      max-height: 540px;
       overflow-y: auto;
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -393,7 +464,7 @@
     }
 
     .col-id {
-      width: 58px;
+      width: 68px;
       color: var(--text-muted);
       font-family: var(--mono);
       font-size: 0.8rem;
@@ -408,6 +479,40 @@
     .col-text {
       width: 42%;
       white-space: pre-wrap;
+    }
+
+    .editable-cell {
+      min-height: 22px;
+      padding: 4px 7px;
+      margin: -4px -7px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      outline: none;
+      white-space: pre-wrap;
+      cursor: text;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .editable-cell:hover {
+      border-color: rgba(99, 102, 241, 0.35);
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .editable-cell:focus {
+      border-color: var(--accent);
+      background: var(--surface-2);
+    }
+
+    .edited-pill {
+      display: inline-block;
+      margin-top: 4px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 600;
+      background: rgba(245, 158, 11, 0.16);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.35);
     }
 
     .hidden {
@@ -447,13 +552,71 @@
 
     <section id="stylesCard" class="card hidden">
       <div class="section-header">
-        <h2 class="section-title">Dialogue Styles</h2>
+        <h2 class="section-title">Dialogue Styles &amp; Translation Settings</h2>
         <div class="section-actions">
           <button id="selectAllStylesBtn" type="button" class="link-btn">Select all</button>
           <button id="selectDialogueOnlyBtn" type="button" class="link-btn">Dialogue only</button>
         </div>
       </div>
       <div id="stylesGrid" class="styles-grid"></div>
+
+      <div class="settings-grid">
+        <div class="field">
+          <label for="providerSelect">Provider</label>
+          <select id="providerSelect" class="select">
+            <option value="auto" selected>Auto (agy &rarr; claude &rarr; codex &rarr; gemini &rarr; API)</option>
+            <option value="agy">agy CLI</option>
+            <option value="claude">claude CLI</option>
+            <option value="codex">codex CLI</option>
+            <option value="gemini">gemini CLI</option>
+            <option value="gemini-api">Gemini REST API</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="modelPresetSelect">Model Preset</label>
+          <select id="modelPresetSelect" class="select">
+            <option value="Auto (Provider Default)">Auto (Provider Default)</option>
+            <option value="agy: gemini-4-neon-low" selected>agy: gemini-4-neon-low</option>
+            <option value="agy: gemini-4-neon-medium">agy: gemini-4-neon-medium</option>
+            <option value="agy: gemini-4-neon-high">agy: gemini-4-neon-high</option>
+            <option value="agy: gemini-4-neon-xhigh">agy: gemini-4-neon-xhigh</option>
+            <option value="agy: gemini-4-carbon-low">agy: gemini-4-carbon-low</option>
+            <option value="agy: gemini-4-carbon-medium">agy: gemini-4-carbon-medium</option>
+            <option value="agy: gemini-4-carbon-high">agy: gemini-4-carbon-high</option>
+            <option value="agy: gemini-4-hydrogen-low">agy: gemini-4-hydrogen-low</option>
+            <option value="agy: gemini-4-hydrogen-medium">agy: gemini-4-hydrogen-medium</option>
+            <option value="agy: gemini-4-hydrogen-high">agy: gemini-4-hydrogen-high</option>
+            <option value="agy: gemini-4-hydrogen-xhigh">agy: gemini-4-hydrogen-xhigh</option>
+            <option value="agy: claude-sonnet-5-5-low">agy: claude-sonnet-5-5-low</option>
+            <option value="agy: claude-sonnet-5-5-medium">agy: claude-sonnet-5-5-medium</option>
+            <option value="agy: claude-sonnet-5-5-high">agy: claude-sonnet-5-5-high</option>
+            <option value="agy: claude-opus-5-5-low">agy: claude-opus-5-5-low</option>
+            <option value="agy: claude-opus-5-5-medium">agy: claude-opus-5-5-medium</option>
+            <option value="agy: claude-opus-5-5-high">agy: claude-opus-5-5-high</option>
+            <option value="claude: haiku">claude: haiku</option>
+            <option value="claude: sonnet">claude: sonnet</option>
+            <option value="claude: opus">claude: opus</option>
+            <option value="codex: gpt-6-luna">codex: gpt-6-luna</option>
+            <option value="codex: gpt-6.2-sol">codex: gpt-6.2-sol</option>
+            <option value="codex: gpt-6.3-astra">codex: gpt-6.3-astra</option>
+            <option value="gemini: flash">gemini: flash</option>
+            <option value="gemini: flash-lite">gemini: flash-lite</option>
+            <option value="gemini: pro">gemini: pro</option>
+            <option value="Custom (use box below)">Custom (use box below)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="customModelInput">Custom Model (optional)</label>
+          <input id="customModelInput" type="text" class="input" placeholder="Overrides preset if filled" />
+        </div>
+
+        <div class="field field-full">
+          <label for="glossaryInput">Glossary / Character Notes (optional)</label>
+          <textarea id="glossaryInput" class="textarea" placeholder="Nia: aku/kau, casual&#10;Altoire: Keluarga Altoire"></textarea>
+        </div>
+      </div>
 
       <div class="controls-row">
         <div id="selectionSummary" class="summary-text">0 lines selected for translation</div>
@@ -481,7 +644,7 @@
 
     <section id="previewCard" class="card hidden">
       <div class="section-header">
-        <h2 class="section-title">Live Translation Preview</h2>
+        <h2 class="section-title">Live Translation Preview <span class="style-count">(click Indonesian cells to edit)</span></h2>
         <span id="previewCount" class="style-count">0 lines</span>
       </div>
       <div class="table-wrap">
@@ -515,6 +678,7 @@
       assContent: '',
       outputFilename: '',
       previewCount: 0,
+      translations: new Map(), // id -> { initialText, currentText, edited }
     };
 
     const el = {
@@ -531,6 +695,10 @@
       stylesGrid: document.getElementById('stylesGrid'),
       selectAllStylesBtn: document.getElementById('selectAllStylesBtn'),
       selectDialogueOnlyBtn: document.getElementById('selectDialogueOnlyBtn'),
+      providerSelect: document.getElementById('providerSelect'),
+      modelPresetSelect: document.getElementById('modelPresetSelect'),
+      customModelInput: document.getElementById('customModelInput'),
+      glossaryInput: document.getElementById('glossaryInput'),
       selectionSummary: document.getElementById('selectionSummary'),
       translateBtn: document.getElementById('translateBtn'),
       cancelBtn: document.getElementById('cancelBtn'),
@@ -549,6 +717,16 @@
       return NON_DIALOGUE_PATTERN.test((styleName || '').trim());
     }
 
+    function resolveSelectedModel() {
+      const custom = el.customModelInput.value.trim();
+      if (custom) return custom;
+      const preset = el.modelPresetSelect.value;
+      if (!preset || preset === 'Auto (Provider Default)' || preset === 'Custom (use box below)') {
+        return '';
+      }
+      return preset.replace(/^[a-z]+:\s*/i, '').trim();
+    }
+
     function showError(message) {
       el.errorBanner.textContent = message;
       el.errorBanner.classList.add('visible');
@@ -559,6 +737,22 @@
       el.errorBanner.classList.remove('visible');
     }
 
+    function formatDetectedBackends(backend) {
+      const detected = [];
+      if (backend.hasAgy) detected.push('agy');
+      if (backend.hasClaude) detected.push('claude');
+      if (backend.hasCodex) detected.push('codex');
+      if (backend.hasGeminiCli) detected.push('gemini');
+      if (backend.hasGeminiKey) detected.push('API');
+
+      if (detected.length > 0) {
+        return `Primary: ${backend.primary} · Detected: ${detected.join(', ')}`;
+      }
+      if (backend.primary === 'agy') return 'Backend: agy CLI';
+      if (backend.primary === 'gemini-api') return 'Backend: Gemini API';
+      return 'No backend detected';
+    }
+
     async function fetchBackendStatus() {
       try {
         const res = await fetch('/api/status');
@@ -566,12 +760,9 @@
         const backend = data && data.backend ? data.backend : {};
 
         el.backendBadge.classList.remove('ok', 'warn', 'err');
-        if (backend.primary === 'agy') {
+        if (backend.primary && backend.primary !== 'none') {
           el.backendBadge.classList.add('ok');
-          el.backendText.textContent = 'Backend: agy CLI';
-        } else if (backend.primary === 'gemini-api') {
-          el.backendBadge.classList.add('ok');
-          el.backendText.textContent = 'Backend: Gemini API';
+          el.backendText.textContent = formatDetectedBackends(backend);
         } else {
           el.backendBadge.classList.add('warn');
           el.backendText.textContent = 'No backend detected';
@@ -632,6 +823,7 @@
       el.downloadBtn.classList.add('hidden');
       state.assContent = '';
       state.outputFilename = '';
+      state.translations.clear();
 
       try {
         const text = await file.text();
@@ -672,11 +864,23 @@
       if (!Array.isArray(items) || items.length === 0) return;
       const frag = document.createDocumentFragment();
       for (const item of items) {
+        const initialText = item.translatedText || '';
+        state.translations.set(item.id, {
+          initialText,
+          currentText: initialText,
+          edited: false,
+        });
+
         const tr = document.createElement('tr');
 
         const tdId = document.createElement('td');
         tdId.className = 'col-id';
-        tdId.textContent = String(item.id);
+        const idText = document.createElement('div');
+        idText.textContent = String(item.id);
+        const editedPill = document.createElement('span');
+        editedPill.className = 'edited-pill hidden';
+        editedPill.textContent = 'edited';
+        tdId.append(idText, editedPill);
 
         const tdSpeaker = document.createElement('td');
         tdSpeaker.className = 'col-speaker';
@@ -688,8 +892,23 @@
 
         const tdTrans = document.createElement('td');
         tdTrans.className = 'col-text';
-        tdTrans.textContent = item.translatedText || '';
 
+        const editableDiv = document.createElement('div');
+        editableDiv.className = 'editable-cell';
+        editableDiv.contentEditable = 'true';
+        editableDiv.spellcheck = false;
+        editableDiv.textContent = initialText;
+
+        editableDiv.addEventListener('input', () => {
+          const entry = state.translations.get(item.id);
+          if (!entry) return;
+          const nextText = editableDiv.textContent || '';
+          entry.currentText = nextText;
+          entry.edited = nextText !== entry.initialText;
+          editedPill.classList.toggle('hidden', !entry.edited);
+        });
+
+        tdTrans.appendChild(editableDiv);
         tr.append(tdId, tdSpeaker, tdOrig, tdTrans);
         frag.appendChild(tr);
       }
@@ -705,6 +924,10 @@
       el.clearFileBtn.disabled = isTranslating;
       el.selectAllStylesBtn.disabled = isTranslating;
       el.selectDialogueOnlyBtn.disabled = isTranslating;
+      el.providerSelect.disabled = isTranslating;
+      el.modelPresetSelect.disabled = isTranslating;
+      el.customModelInput.disabled = isTranslating;
+      el.glossaryInput.disabled = isTranslating;
       for (const input of el.stylesGrid.querySelectorAll('input[type="checkbox"]')) {
         input.disabled = isTranslating;
       }
@@ -748,6 +971,7 @@
       state.assContent = '';
       state.outputFilename = '';
       state.previewCount = 0;
+      state.translations.clear();
       el.previewBody.innerHTML = '';
       el.previewCount.textContent = '0 lines';
       el.downloadBtn.classList.add('hidden');
@@ -769,6 +993,9 @@
             content: state.content,
             excludedStyles: Array.from(state.excludedStyles),
             filename: state.filename || 'subtitle.ass',
+            provider: el.providerSelect.value,
+            model: resolveSelectedModel(),
+            glossary: el.glossaryInput.value,
           }),
           signal: abortController.signal,
         });
@@ -821,6 +1048,56 @@
       } finally {
         state.abortController = null;
         setTranslatingState(false);
+      }
+    }
+
+    function triggerAssDownload(assText, filename) {
+      const blob = new Blob([assText], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || 'subtitle.id.ass';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    async function handleDownload() {
+      if (!state.assContent) return;
+      clearError();
+
+      const hasEdits = Array.from(state.translations.values()).some((entry) => entry.edited);
+      if (!hasEdits) {
+        triggerAssDownload(state.assContent, state.outputFilename);
+        return;
+      }
+
+      el.downloadBtn.disabled = true;
+      try {
+        const translations = Array.from(state.translations.entries()).map(([id, entry]) => ({
+          id,
+          text: entry.currentText,
+        }));
+        const res = await fetch('/api/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            content: state.content,
+            excludedStyles: Array.from(state.excludedStyles),
+            translations,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Failed to apply edited translations');
+        }
+        state.assContent = data.assContent;
+        triggerAssDownload(state.assContent, state.outputFilename);
+      } catch (err) {
+        showError(err.message || 'Could not apply edited translations.');
+      } finally {
+        el.downloadBtn.disabled = false;
       }
     }
 
@@ -885,18 +1162,7 @@
       }
     });
 
-    el.downloadBtn.addEventListener('click', () => {
-      if (!state.assContent) return;
-      const blob = new Blob([state.assContent], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = state.outputFilename || 'subtitle.id.ass';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    });
+    el.downloadBtn.addEventListener('click', handleDownload);
 
     fetchBackendStatus();
   </script>
