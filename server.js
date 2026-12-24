@@ -136,6 +136,7 @@ async function handlePostTranslateLines(req, res) {
   const provider = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : 'auto';
   const model = typeof body.model === 'string' ? body.model.trim() : '';
   const glossary = typeof body.glossary === 'string' ? body.glossary : '';
+  const targetLang = typeof body.targetLang === 'string' && body.targetLang.trim() ? body.targetLang.trim() : 'Indonesian';
   const contextLines = Array.isArray(body.contextLines) ? body.contextLines.slice(-8) : [];
 
   const abortController = new AbortController();
@@ -158,6 +159,7 @@ async function handlePostTranslateLines(req, res) {
       provider,
       model,
       glossary,
+      targetLang,
       context: contextLines,
       signal: abortController.signal,
     });
@@ -172,6 +174,7 @@ async function handlePostTranslateLines(req, res) {
       translations,
       backend: backend.primary,
       provider,
+      targetLang,
     });
   } catch (err) {
     if (!abortController.signal.aborted) {

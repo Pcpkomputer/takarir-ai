@@ -223,7 +223,9 @@ function createAbortError(signal) {
  * @returns {string}
  */
 function buildPrompt(batch, options = {}) {
-  const { context = [], glossary = '' } = options;
+  const { context = [], glossary = '', targetLang = 'Indonesian' } = options;
+  const lang = String(targetLang || 'Indonesian').trim() || 'Indonesian';
+  const isIndonesian = lang.toLowerCase() === 'indonesian';
 
   const payload = batch.map((item) => ({
     id: item.id,
@@ -233,10 +235,12 @@ function buildPrompt(batch, options = {}) {
 
   const parts = [
     'You are a professional anime and media subtitle translator.',
-    'Translate each item\'s "text" field into natural, idiomatic Indonesian suited for anime/media viewers.',
+    `Translate each item's "text" field into natural, idiomatic ${lang} suited for anime/media viewers.`,
     '',
     'Strict rules:',
-    '1. Respect the "speaker" field for pronoun and honorific consistency (e.g. aku/kau or gue/lo for casual/peers vs saya/Anda for formal/strangers, consistent per character).',
+    isIndonesian
+      ? '1. Respect the "speaker" field for pronoun and honorific consistency (e.g. aku/kau or gue/lo for casual/peers vs saya/Anda for formal/strangers, consistent per character).'
+      : '1. Respect the "speaker" field for tone, register, and pronoun consistency per character.',
     '2. Preserve exact "id" values, exact item order, and exact array length.',
     '3. Preserve ALL ASS override tags (such as {\\i1}, {\\i0}, {\\b1}, {\\pos(...)}, {\\an8}, etc.), inline {comments}, and \\N line breaks exactly as they appear.',
     '4. Do NOT translate speaker names or add explanations.',
@@ -685,8 +689,8 @@ async function translateBatch(batch, options = {}) {
     return [];
   }
 
-  const { glossary = '', context = [], signal } = options;
-  const prompt = buildPrompt(batch, { context, glossary });
+  const { glossary = '', context = [], targetLang = 'Indonesian', signal } = options;
+  const prompt = buildPrompt(batch, { context, glossary, targetLang });
   let lastError;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
