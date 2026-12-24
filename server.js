@@ -3,11 +3,37 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { parseAss, extractDialogues, applyTranslations } = require('./assParser');
-const { translateAll, detectBackend, DEFAULT_BATCH_SIZE } = require('./translator');
+const { translateAll, translateBatch, detectBackend, PROVIDERS, DEFAULT_BATCH_SIZE } = require('./translator');
 
 const PORT = Number(process.env.PORT) || 3456;
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // ~25MB
 const PUBLIC_INDEX_PATH = path.join(__dirname, 'public', 'index.html');
+
+const EXTRA_ALLOWED_ORIGINS = (process.env.AEGCANVAS_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+function isAllowedOrigin(origin) {
+  if (!origin) return false;
+  if (origin === 'https://aegcanvas.vercel.app') return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return true;
+  if (EXTRA_ALLOWED_ORIGINS.includes(origin)) return true;
+  return false;
+}
+
+function applyCorsHeaders(req, res) {
+  const origin = req.headers.origin;
+  if (isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.headers['access-control-request-private-network'] === 'true' || isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+  }
+}
 
 function sendJson(res, statusCode, payload) {
   if (res.writableEnded) return;
@@ -86,9 +112,71 @@ function handleGetIndex(res) {
 function handleGetStatus(res) {
   try {
     const backend = detectBackend();
-    sendJson(res, 200, { ok: true, backend });
+    sendJson(res, 200, { ok: true, backend, providers: PROVIDERS });
   } catch (err) {
     sendJson(res, 500, { ok: false, error: err.message || 'Status check failed' });
+  }
+}
+
+async function handlePostTranslateLines(req, res) {
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    sendJson(res, err.statusCode || 400, { error: err.message });
+    return;
+  }
+
+  const lines = Array.isArray(body?.lines) ? body.lines : [];
+  if (lines.length === 0) {
+    sendJson(res, 400, { error: 'Missing or empty "lines" array' });
+    return;
+  }
+
+  const provider = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : 'auto';
+  const model = typeof body.model === 'string' ? body.model.trim() : '';
+  const glossary = typeof body.glossary === 'string' ? body.glossary : '';
+  const contextLines = Array.isArray(body.contextLines) ? body.contextLines.slice(-8) : [];
+
+  const abortController = new AbortController();
+  const onDisconnect = () => {
+    if (!res.writableFinished && !abortController.signal.aborted) {
+      abortController.abort();
+    }
+  };
+  req.on('aborted', onDisconnect);
+  res.on('close', onDisconnect);
+
+  try {
+    const normalizedLines = lines.map((l) => ({
+      id: l.id,
+      speaker: typeof l.speaker === 'string' ? l.speaker : '',
+      text: typeof l.text === 'string' ? l.text : '',
+    }));
+
+    const translations = await translateBatch(normalizedLines, {
+      provider,
+      model,
+      glossary,
+      context: contextLines,
+      signal: abortController.signal,
+    });
+
+    if (abortController.signal.aborted) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
+
+    const backend = detectBackend();
+    sendJson(res, 200, {
+      translations,
+      backend: backend.primary,
+      provider,
+    });
+  } catch (err) {
+    if (!abortController.signal.aborted) {
+      sendJson(res, 502, { error: err.message || 'Translation failed' });
+    }
   }
 }
 
@@ -251,6 +339,14 @@ async function handlePostApply(req, res) {
 }
 
 const server = http.createServer((req, res) => {
+  applyCorsHeaders(req, res);
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
   const urlPath = (req.url || '/').split('?')[0];
 
   if (req.method === 'GET' && urlPath === '/') {
@@ -260,6 +356,11 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'GET' && urlPath === '/api/status') {
     handleGetStatus(res);
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/translate-lines') {
+    handlePostTranslateLines(req, res);
     return;
   }
 
