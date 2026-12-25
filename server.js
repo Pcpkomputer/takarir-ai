@@ -6,6 +6,7 @@ const { spawn } = require('node:child_process');
 
 const { parseAss, extractDialogues, applyTranslations } = require('./assParser');
 const { translateAll, translateBatch, detectBackend, resolveModel, PROVIDERS, DEFAULT_BATCH_SIZE, DEFAULT_AGY_MODEL } = require('./translator');
+const { getWhisperStatus, startModelDownload, transcribeAudioBuffer } = require('./whisperManager');
 
 const PORT = Number(process.env.PORT) || 3456;
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // ~25MB
@@ -520,6 +521,59 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'GET' && urlPath === '/api/status') {
     handleGetStatus(res);
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/whisper/status') {
+    try {
+      sendJson(res, 200, getWhisperStatus());
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err.message || 'Failed to check Whisper status' });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/whisper/download') {
+    readJsonBody(req, 1024 * 64)
+      .then((body) => {
+        const modelId = typeof body?.model === 'string' ? body.model.trim() : '';
+        if (!modelId) {
+          sendJson(res, 400, { error: 'Missing "model" field.' });
+          return;
+        }
+        const download = startModelDownload(modelId);
+        sendJson(res, 202, { ok: true, download });
+      })
+      .catch((err) => {
+        sendJson(res, err.statusCode || 400, { error: err.message || 'Failed to start download' });
+      });
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/transcribe') {
+    readJsonBody(req, 60 * 1024 * 1024)
+      .then(async (body) => {
+        const audioBase64 = typeof body?.audioBase64 === 'string' ? body.audioBase64 : '';
+        if (!audioBase64) {
+          sendJson(res, 400, { error: 'Missing "audioBase64" field.' });
+          return;
+        }
+        const base64Clean = audioBase64.includes(',') ? audioBase64.split(',')[1] : audioBase64;
+        const buffer = Buffer.from(base64Clean, 'base64');
+        const filename = typeof body?.filename === 'string' ? body.filename : 'audio.mp3';
+        const ext = path.extname(filename) || '.mp3';
+        const result = await transcribeAudioBuffer({
+          buffer,
+          ext,
+          model: typeof body?.model === 'string' ? body.model : 'large-v3-turbo',
+          language: typeof body?.language === 'string' ? body.language : 'auto',
+          prompt: typeof body?.prompt === 'string' ? body.prompt : '',
+        });
+        sendJson(res, 200, result);
+      })
+      .catch((err) => {
+        sendJson(res, err.statusCode || 500, { error: err.message || 'Local transcription failed' });
+      });
     return;
   }
 
