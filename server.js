@@ -240,7 +240,8 @@ async function handlePostTypeset(req, res) {
       `Quad size W x H: ${Math.round(Number(geom.w) || 0)} x ${Math.round(Number(geom.h) || 0)} px.`,
       langInstruction,
       'Return ONLY a raw JSON object (no markdown fences, no commentary) with shape:',
-      '{"mask_color_bgr":"&HBBGGRR&","blocks":[{"text":string,"font_style":"sans"|"sans_rounded"|"serif"|"condensed"|"heavy_display"|"handwritten"|"mono","bold":boolean,"italic":boolean,"color_bgr":"&HBBGGRR&","border_size":number,"border_color_bgr":"&HBBGGRR&","blur":number,"rel_x":number,"rel_y":number,"height_ratio":number}]}',
+      '{"mask_color_bgr":"&HBBGGRR&","blocks":[{"text":string,"font_name":string,"font_style":"sans"|"sans_rounded"|"serif"|"condensed"|"heavy_display"|"handwritten"|"mono","bold":boolean,"italic":boolean,"color_bgr":"&HBBGGRR&","border_size":number,"border_color_bgr":"&HBBGGRR&","blur":number,"rel_x":number,"rel_y":number,"height_ratio":number}]}',
+      'For "font_name", choose the SINGLE closest-matching real Google Font family name (e.g. "Oswald", "Montserrat", "Playfair Display", "Cinzel", "Bangers", "Caveat", "Quicksand", "Fredoka", "Space Mono", "Bebas Neue", "Anton", "Archivo Black", "Noto Sans", "Merriweather") that matches the sign typography visually — do not limit yourself to only 7 fonts.',
       'Use \\N for multi-line breaks matching the sign layout. Keep rel_x and rel_y in [0..1] for \\an7 top-left anchor.',
     ].join('\n');
 
