@@ -1,9 +1,11 @@
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const { parseAss, extractDialogues, applyTranslations } = require('./assParser');
-const { translateAll, translateBatch, detectBackend, PROVIDERS, DEFAULT_BATCH_SIZE } = require('./translator');
+const { translateAll, translateBatch, detectBackend, resolveModel, PROVIDERS, DEFAULT_BATCH_SIZE, DEFAULT_AGY_MODEL } = require('./translator');
 
 const PORT = Number(process.env.PORT) || 3456;
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // ~25MB
@@ -115,6 +117,163 @@ function handleGetStatus(res) {
     sendJson(res, 200, { ok: true, backend, providers: PROVIDERS });
   } catch (err) {
     sendJson(res, 500, { ok: false, error: err.message || 'Status check failed' });
+  }
+}
+
+function parseDataUrlToBuffer(dataUrl) {
+  const m = String(dataUrl || '').match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!m) return null;
+  const ext = m[1].toLowerCase().includes('jpeg') ? 'jpg' : 'png';
+  return { ext, buffer: Buffer.from(m[2], 'base64') };
+}
+
+function parseJsonObjectSafe(raw) {
+  let cleaned = String(raw || '').trim();
+  const fence = cleaned.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```\s*$/i);
+  if (fence) cleaned = fence[1].trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('Vision CLI did not return valid JSON');
+  }
+}
+
+function runCliMultimodal(cmd, args, { cwd, timeoutMs = 120000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: process.platform === 'win32',
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGTERM');
+      reject(new Error(`${cmd} timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code !== 0) {
+        reject(new Error(stderr.trim() || stdout.trim() || `${cmd} exited with code ${code}`));
+        return;
+      }
+      resolve(stdout);
+    });
+  });
+}
+
+async function handlePostTypeset(req, res) {
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    sendJson(res, err.statusCode || 400, { error: err.message });
+    return;
+  }
+
+  const crop = parseDataUrlToBuffer(body?.cropDataUrl);
+  const full = parseDataUrlToBuffer(body?.fullDataUrl);
+  const geom = body?.geom;
+  const targetLang = typeof body?.targetLang === 'string' && body.targetLang.trim()
+    ? body.targetLang.trim()
+    : 'Indonesian';
+  const requestedProvider = typeof body?.provider === 'string' && body.provider.trim()
+    ? body.provider.trim().toLowerCase()
+    : 'auto';
+  const model = resolveModel(body?.model || '');
+
+  if (!crop || !full || !geom) {
+    sendJson(res, 400, { error: 'Missing cropDataUrl, fullDataUrl, or geom' });
+    return;
+  }
+
+  const backend = detectBackend();
+  let chosen = requestedProvider;
+  if (chosen === 'auto') {
+    chosen = backend.primary;
+  }
+
+  const cliPath = backend.clis && backend.clis[chosen];
+  if (!cliPath) {
+    sendJson(res, 400, {
+      error: `Local CLI "${chosen}" not found on this machine. Available: ${Object.entries(backend.clis || {}).filter(([, p]) => p).map(([k]) => k).join(', ') || 'none'}`,
+    });
+    return;
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'takarir-typeset-'));
+  try {
+    const cropFile = `crop.${crop.ext}`;
+    const fullFile = `full.${full.ext}`;
+    fs.writeFileSync(path.join(tempDir, cropFile), crop.buffer);
+    fs.writeFileSync(path.join(tempDir, fullFile), full.buffer);
+
+    const langInstruction =
+      targetLang === 'Indonesian'
+        ? 'Translate all visible sign text into natural, concise Indonesian.'
+        : targetLang === 'English'
+        ? 'Translate all visible sign text into natural, concise English.'
+        : 'Keep the original sign text verbatim (clean OCR only, no translation).';
+
+    const prompt = [
+      'You are an expert anime/media ASS typesetter.',
+      `Read and visually inspect the two images in your workspace: "${cropFile}" (zoomed sign crop) and "${fullFile}" (full video frame).`,
+      `Quad size W x H: ${Math.round(Number(geom.w) || 0)} x ${Math.round(Number(geom.h) || 0)} px.`,
+      langInstruction,
+      'Return ONLY a raw JSON object (no markdown fences, no commentary) with shape:',
+      '{"mask_color_bgr":"&HBBGGRR&","blocks":[{"text":string,"font_style":"sans"|"sans_rounded"|"serif"|"condensed"|"heavy_display"|"handwritten"|"mono","bold":boolean,"italic":boolean,"color_bgr":"&HBBGGRR&","border_size":number,"border_color_bgr":"&HBBGGRR&","blur":number,"rel_x":number,"rel_y":number,"height_ratio":number}]}',
+      'Use \\N for multi-line breaks matching the sign layout. Keep rel_x and rel_y in [0..1] for \\an7 top-left anchor.',
+    ].join('\n');
+
+    let args;
+    let usedModel = model;
+    if (chosen === 'agy') {
+      usedModel = model || DEFAULT_AGY_MODEL;
+      args = ['--model', usedModel, '--add-dir', tempDir, '-p', prompt, '--output-format', 'text', '--disable-slash-commands'];
+    } else if (chosen === 'claude') {
+      args = [...(model ? ['--model', model] : []), '--add-dir', tempDir, '-p', prompt];
+    } else if (chosen === 'codex') {
+      args = ['exec', ...(model ? ['-m', model] : []), prompt];
+    } else if (chosen === 'gemini') {
+      args = [...(model ? ['-m', model] : []), '-p', prompt];
+    } else {
+      sendJson(res, 400, { error: `Unsupported vision CLI provider: ${chosen}` });
+      return;
+    }
+
+    const raw = await runCliMultimodal(cliPath, args, { cwd: tempDir, timeoutMs: 120000 });
+    const parsed = parseJsonObjectSafe(raw);
+    sendJson(res, 200, {
+      mask_color_bgr: parsed.mask_color_bgr || null,
+      blocks: Array.isArray(parsed.blocks) ? parsed.blocks : [],
+      backend: chosen,
+      model: usedModel || null,
+    });
+  } catch (err) {
+    sendJson(res, 502, { error: err.message || 'Local vision typeset failed' });
+  } finally {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {}
   }
 }
 
@@ -364,6 +523,11 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'POST' && urlPath === '/api/translate-lines') {
     handlePostTranslateLines(req, res);
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/typeset') {
+    handlePostTypeset(req, res);
     return;
   }
 
