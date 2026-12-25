@@ -236,7 +236,8 @@ async function handlePostTypeset(req, res) {
 
     const prompt = [
       'You are an expert anime/media ASS typesetter.',
-      `Read and visually inspect the two images in your workspace: "${cropFile}" (zoomed sign crop) and "${fullFile}" (full video frame).`,
+      `Read and visually inspect the two images in your workspace: "${cropFile}" (exact cropped target region) and "${fullFile}" (full video frame for background/lighting context ONLY).`,
+      'IMPORTANT: ONLY OCR/translate/typeset text that is clearly visible INSIDE the cropped region ("' + cropFile + '"). STRICTLY IGNORE any text outside "' + cropFile + '" (such as other signs, watermarks, logos, or bottom dialogue subtitles in "' + fullFile + '").',
       `Quad size W x H: ${Math.round(Number(geom.w) || 0)} x ${Math.round(Number(geom.h) || 0)} px.`,
       langInstruction,
       'Return ONLY a raw JSON object (no markdown fences, no commentary) with shape:',
