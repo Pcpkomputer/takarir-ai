@@ -7,7 +7,8 @@ const { spawn } = require('node:child_process');
 const { parseAss, extractDialogues, applyTranslations } = require('./assParser');
 const { translateAll, translateBatch, detectBackend, resolveModel, PROVIDERS, DEFAULT_BATCH_SIZE, DEFAULT_AGY_MODEL } = require('./translator');
 const { getWhisperStatus, startModelDownload, transcribeAudioBuffer, cleanupActiveChildren } = require('./whisperManager');
-const { fetchAnimeContext, editLines } = require('./editor');
+const { fetchAnimeContext, editLines, recheckLineWithAudio } = require('./editor');
+const { getKeyframeStatus, generateKeyframes } = require('./keyframeGenerator');
 
 const activeCliChildren = new Set();
 
@@ -546,6 +547,50 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && urlPath === '/api/keyframes/status') {
+    try {
+      sendJson(res, 200, getKeyframeStatus());
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err.message || 'Failed to check keyframe tools.' });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/keyframes') {
+    readJsonBody(req, 250 * 1024 * 1024)
+      .then(async (body) => {
+        const videoPath = typeof body?.videoPath === 'string' ? body.videoPath.trim() : '';
+        const videoBase64 = typeof body?.videoBase64 === 'string' ? body.videoBase64 : '';
+        let buffer = null;
+        if (videoBase64) {
+          const cleanB64 = videoBase64.includes(',') ? videoBase64.split(',')[1] : videoBase64;
+          buffer = Buffer.from(cleanB64, 'base64');
+        }
+        const filename = typeof body?.filename === 'string' ? body.filename : 'video.mp4';
+        const ext = path.extname(filename) || '.mp4';
+        const result = await generateKeyframes({
+          videoPath,
+          buffer,
+          ext,
+          threshold: body?.threshold,
+          onTrackChild: (child) => {
+            activeCliChildren.add(child);
+            const untrack = () => activeCliChildren.delete(child);
+            child.once('exit', untrack);
+            child.once('close', untrack);
+            child.once('error', untrack);
+          },
+        });
+        sendJson(res, 200, result);
+      })
+      .catch((err) => {
+        if (!res.writableEnded) {
+          sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Keyframe generation failed.' });
+        }
+      });
+    return;
+  }
+
   if (req.method === 'GET' && urlPath === '/api/whisper/status') {
     try {
       sendJson(res, 200, getWhisperStatus());
@@ -613,7 +658,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'POST' && urlPath === '/api/edit-lines') {
-    readJsonBody(req, 10 * 1024 * 1024)
+    readJsonBody(req, 60 * 1024 * 1024)
       .then(async (body) => {
         if (!Array.isArray(body?.lines) || body.lines.length === 0) {
           sendJson(res, 400, { ok: false, error: 'Missing or empty "lines" array.' });
@@ -636,6 +681,8 @@ const server = http.createServer((req, res) => {
           animeTitle: typeof body.animeTitle === 'string' ? body.animeTitle.trim() : '',
           animeContext: typeof body.animeContext === 'string' ? body.animeContext.trim() : '',
           glossary: typeof body.glossary === 'string' ? body.glossary : '',
+          audioBase64: typeof body.audioBase64 === 'string' ? body.audioBase64 : '',
+          audioMimeType: typeof body.audioMimeType === 'string' ? body.audioMimeType : 'audio/mpeg',
           signal: abortController.signal,
         });
         sendJson(res, 200, result);
@@ -649,7 +696,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'POST' && urlPath === '/api/edit-lines-stream') {
-    readJsonBody(req, 10 * 1024 * 1024)
+    readJsonBody(req, 60 * 1024 * 1024)
       .then(async (body) => {
         if (!Array.isArray(body?.lines) || body.lines.length === 0) {
           sendJson(res, 400, { ok: false, error: 'Missing or empty "lines" array.' });
@@ -686,6 +733,8 @@ const server = http.createServer((req, res) => {
             animeTitle: typeof body.animeTitle === 'string' ? body.animeTitle.trim() : '',
             animeContext: typeof body.animeContext === 'string' ? body.animeContext.trim() : '',
             glossary: typeof body.glossary === 'string' ? body.glossary : '',
+            audioBase64: typeof body.audioBase64 === 'string' ? body.audioBase64 : '',
+            audioMimeType: typeof body.audioMimeType === 'string' ? body.audioMimeType : 'audio/mpeg',
             signal: abortController.signal,
             onProgress: (info) => sendEvent('progress', info),
           });
@@ -701,6 +750,46 @@ const server = http.createServer((req, res) => {
       .catch((err) => {
         if (!res.writableEnded) {
           sendJson(res, err.statusCode || 400, { ok: false, error: err.message || 'Invalid request body.' });
+        }
+      });
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/recheck-line-audio') {
+    readJsonBody(req, 20 * 1024 * 1024)
+      .then(async (body) => {
+        if (!body?.audioBase64) {
+          sendJson(res, 400, { ok: false, error: 'Missing "audioBase64" clip data.' });
+          return;
+        }
+        const abortController = new AbortController();
+        const onDisconnect = () => {
+          if (!res.writableFinished && !abortController.signal.aborted) {
+            abortController.abort();
+          }
+        };
+        req.on('aborted', onDisconnect);
+        res.on('close', onDisconnect);
+
+        const result = await recheckLineWithAudio({
+          audioBase64: String(body.audioBase64),
+          audioMimeType: typeof body.audioMimeType === 'string' ? body.audioMimeType : 'audio/mpeg',
+          text: typeof body.text === 'string' ? body.text : '',
+          source: typeof body.source === 'string' ? body.source : '',
+          animeTitle: typeof body.animeTitle === 'string' ? body.animeTitle.trim() : '',
+          animeContext: typeof body.animeContext === 'string' ? body.animeContext.trim() : '',
+          glossary: typeof body.glossary === 'string' ? body.glossary : '',
+          provider: typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : 'auto',
+          model: typeof body.model === 'string' ? body.model.trim() : '',
+          stylePreset: typeof body.stylePreset === 'string' ? body.stylePreset.trim() : 'natural-anime',
+          strictEyd: body.strictEyd !== false,
+          signal: abortController.signal,
+        });
+        sendJson(res, 200, result);
+      })
+      .catch((err) => {
+        if (!res.writableEnded) {
+          sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Audio recheck failed.' });
         }
       });
     return;

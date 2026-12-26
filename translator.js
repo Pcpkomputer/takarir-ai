@@ -521,9 +521,22 @@ function callGeminiCli(prompt, options = {}) {
  */
 async function callGeminiApi(prompt, options = {}) {
   const signal = options && 'aborted' in options ? options : options?.signal;
+  const audioBase64 = typeof options?.audioBase64 === 'string' ? options.audioBase64 : '';
+  const audioMimeType = typeof options?.audioMimeType === 'string' && options.audioMimeType ? options.audioMimeType : 'audio/mpeg';
   const apiKey = process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not set');
+  }
+
+  const parts = [{ text: prompt }];
+  if (audioBase64) {
+    const cleanB64 = audioBase64.includes(',') ? audioBase64.split(',')[1] : audioBase64;
+    parts.push({
+      inline_data: {
+        mime_type: audioMimeType,
+        data: cleanB64,
+      },
+    });
   }
 
   const res = await fetch(
@@ -532,7 +545,7 @@ async function callGeminiApi(prompt, options = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
+        contents: [{ parts }],
         generationConfig: {
           responseMimeType: 'application/json',
         },

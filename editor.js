@@ -1,10 +1,14 @@
 'use strict';
 
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
   DEFAULT_AGY_MODEL,
   PROVIDERS,
   detectBackend,
   resolveModel,
+  callGeminiApi,
   invokeBackend,
   parseJsonResponse,
 } = require('./translator');
@@ -275,6 +279,7 @@ function buildEditorPrompt(batch, {
   styleSheet,
   prevContext,
   lookahead,
+  hasAudio,
 }) {
   const rules = [
     'Kamu adalah Editor & QC (Quality Check) profesional khusus subtitle anime **Bahasa Indonesia**.',
@@ -300,6 +305,9 @@ function buildEditorPrompt(batch, {
       : '',
     '',
     'ATURAN KONTEKS & ANTI-HALUSINASI:',
+    hasAudio
+      ? '- **AUDIO ASLI DISERTAKAN:** dengarkan audio asli untuk **memverifikasi setiap baris** — perbaiki kata/nama yang salah dengar oleh Whisper (mis. kata halusinasi seperti `僕も` yang tidak diucapkan di audio, homofon seperti `殺伝` vs `殺連`/JAA, atau `ステラー` vs `Slur`), lalu terjemahkan/poles ke Bahasa Indonesia yang akurat dan patuh EYD V!'
+      : '',
     '- Gunakan **Style Sheet**, **Glosarium**, **Konteks Anime**, dan **Dialog Sebelumnya** agar panggilan nama, kata ganti (`aku/kau` vs `saya/Anda`), dan istilah selalu konsisten.',
     '- **Sambungan kalimat lintas baris (multi-line):** rapikan sambungan sesuai pola EYD V berikut:',
     '  - Sambungan normal/cepat yang terpotong ke baris berikutnya → gunakan ` ...` (`kata ...` di akhir baris 1 dan `... kata` di awal baris 2, atau `kata ... kata` jika dalam satu baris).',
@@ -396,6 +404,8 @@ async function editLines(rawLines, options = {}) {
     animeTitle = '',
     animeContext = '',
     glossary = '',
+    audioBase64 = '',
+    audioMimeType = 'audio/mpeg',
     signal,
     onProgress,
   } = options;
@@ -410,6 +420,10 @@ async function editLines(rawLines, options = {}) {
   const backendInfo = detectBackend();
   const effectiveProvider = PROVIDERS.includes(provider) ? provider : 'auto';
   const resolvedModel = model ? resolveModel(model, effectiveProvider) : resolveModel(DEFAULT_AGY_MODEL, effectiveProvider);
+  const canUseAudio = Boolean(audioBase64 && process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim());
+  if (audioBase64 && !canUseAudio) {
+    emit('Audio attached, but GEMINI_API_KEY is not set — falling back to text-only...', { stage: 'audio_skip' });
+  }
 
   // Parse and protect ASS tags + trailing {original Japanese} comments
   const parsedItems = rawLines.map((line, idx) => {
@@ -429,7 +443,7 @@ async function editLines(rawLines, options = {}) {
   let styleSheet = '';
   const totalBatches = Math.ceil(parsedItems.length / DEFAULT_EDIT_BATCH_SIZE);
   emit(
-    `Starting ${parsedItems.length} lines (${totalBatches} batch${totalBatches > 1 ? 'es' : ''}) via ${effectiveProvider} (${resolvedModel || 'default'})`,
+    `Starting ${parsedItems.length} lines (${totalBatches} batch${totalBatches > 1 ? 'es' : ''}) via ${canUseAudio ? 'gemini-api (with audio)' : effectiveProvider} (${canUseAudio ? 'multimodal' : resolvedModel || 'default'})`,
     { stage: 'start', totalBatches }
   );
   if (parsedItems.length >= 20) {
@@ -467,13 +481,16 @@ async function editLines(rawLines, options = {}) {
       styleSheet,
       prevContext,
       lookahead,
+      hasAudio: canUseAudio,
     });
 
     let batchResult = null;
     let lastErr = null;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
-        const raw = await invokeBackend(prompt, { provider: effectiveProvider, model: resolvedModel, signal });
+        const raw = canUseAudio
+          ? await callGeminiApi(prompt, { signal, audioBase64, audioMimeType })
+          : await invokeBackend(prompt, { provider: effectiveProvider, model: resolvedModel, signal });
         const parsed = parseJsonResponse(raw);
         batchResult = normalizeEdits(parsed, batch);
         break;
@@ -519,9 +536,100 @@ async function editLines(rawLines, options = {}) {
     ok: true,
     edits: allEdits,
     styleSheet,
-    provider: effectiveProvider === 'auto' ? backendInfo.primary : effectiveProvider,
-    model: resolvedModel || '',
+    provider: canUseAudio ? 'gemini-api' : (effectiveProvider === 'auto' ? backendInfo.primary : effectiveProvider),
+    model: canUseAudio ? 'gemini-2.5-flash (audio)' : (resolvedModel || ''),
   };
+}
+
+/**
+ * Recheck a single QC'd subtitle line against its short audio clip using the user's
+ * selected provider (agy, claude, codex, gemini CLI, or gemini-api).
+ */
+async function recheckLineWithAudio(options = {}) {
+  const {
+    audioBase64 = '',
+    audioMimeType = 'audio/mpeg',
+    text = '',
+    source = '',
+    animeTitle = '',
+    animeContext = '',
+    glossary = '',
+    provider = 'auto',
+    model = DEFAULT_AGY_MODEL,
+    stylePreset = 'natural-anime',
+    strictEyd = true,
+    signal,
+  } = options;
+
+  if (!audioBase64) {
+    throw new Error('Missing audio clip data for recheck.');
+  }
+
+  const meta = splitAssTextAndComments(String(text || ''));
+  const currentSource = String(source || meta.source || '').trim();
+  const effectiveProvider = PROVIDERS.includes(provider) ? provider : 'auto';
+  const resolvedModel = model ? resolveModel(model, effectiveProvider) : resolveModel(DEFAULT_AGY_MODEL, effectiveProvider);
+  const ext = audioMimeType.includes('wav') ? 'wav' : 'mp3';
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'takarir-recheck-'));
+  const tempAudioPath = path.join(tempDir, `clip.${ext}`);
+  const cleanB64 = audioBase64.includes(',') ? audioBase64.split(',')[1] : audioBase64;
+
+  try {
+    fs.writeFileSync(tempAudioPath, Buffer.from(cleanB64, 'base64'));
+
+    const prompt = [
+      'Kamu adalah Editor & QC (Quality Check) subtitle anime **Bahasa Indonesia (EYD V)**.',
+      `Periksa klip audio pendek berikut (file lokal: ${tempAudioPath}) untuk memverifikasi apakah teks Jepang sumber dan terjemahan Bahasa Indonesia sudah benar.`,
+      'Tugasmu:',
+      '1. Dengarkan audio dan koreksi teks Jepang sumber (`source`) jika ada kata/nama yang salah dengar atau halusinasi Whisper.',
+      '2. Tulis ulang terjemahan Bahasa Indonesia yang akurat sesuai audio, alami, dan patuh EYD V (bentuk terikat `kaukatakan`/`kulihat`, `di-`/`ke-`, `apa pun`, elipsis ` ....`/` ... `, kata baku).',
+      stylePreset ? getStylePresetInstructions(stylePreset) : '',
+      strictEyd ? 'Pastikan EYD V ketat diterapkan.' : '',
+      animeTitle ? `\nAnime: ${animeTitle}` : '',
+      animeContext ? `Konteks: ${animeContext}` : '',
+      glossary ? `Glosarium:\n${glossary}` : '',
+      `\nBaris saat ini (Indonesia): ${meta.visible}`,
+      currentSource ? `Teks Jepang sumber saat ini: ${currentSource}` : '',
+      '\nKembalikan **HANYA JSON array berisi 1 objek valid** tanpa markdown fence:',
+      '[{"text": "...", "source": "...", "reason": "penjelasan singkat koreksi audio/EYD", "flag": false}]',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    console.log(`[editor:recheck] Running via provider=${effectiveProvider} model=${resolvedModel || 'default'} clip=${tempAudioPath}`);
+    let raw;
+    if (effectiveProvider === 'gemini-api') {
+      raw = await callGeminiApi(prompt, { signal, audioBase64: cleanB64, audioMimeType });
+    } else {
+      raw = await invokeBackend(prompt, { provider: effectiveProvider, model: resolvedModel, signal });
+    }
+
+    const parsed = parseJsonResponse(raw);
+    const item = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (!item || typeof item.text !== 'string') {
+      throw new Error('Model did not return valid recheck JSON.');
+    }
+
+    const verifiedVisible = item.text.replace(/\s*\{[^\\{}][^}]*\}\s*$/, '').trim() || meta.visible;
+    const verifiedSource = String(item.source || currentSource).replace(/[{}]/g, '').trim();
+    const updatedMeta = {
+      ...meta,
+      trailingComment: verifiedSource ? ` {${verifiedSource}}` : meta.trailingComment,
+    };
+    const finalText = reattachAssTagsAndComments(verifiedVisible, updatedMeta);
+
+    return {
+      ok: true,
+      text: finalText,
+      editedVisible: verifiedVisible,
+      source: verifiedSource,
+      reason: String(item.reason || 'Audio rechecked').trim(),
+      flag: Boolean(item.flag),
+    };
+  } finally {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+  }
 }
 
 module.exports = {
@@ -529,4 +637,5 @@ module.exports = {
   splitAssTextAndComments,
   reattachAssTagsAndComments,
   editLines,
+  recheckLineWithAudio,
 };

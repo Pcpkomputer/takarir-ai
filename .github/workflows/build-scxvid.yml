@@ -1,0 +1,47 @@
+name: Build SCXvid Binaries
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: macos-15-intel
+            target: darwin-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Install xvidcore (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxvidcore-dev build-essential curl
+
+      - name: Install xvid (macOS)
+        if: runner.os == 'macOS'
+        run: brew install xvid
+
+      - name: Download SCXvid source
+        run: curl -fSL -o scxvid.c "https://raw.githubusercontent.com/soyokaze/SCXvid-standalone/master/scxvid.c"
+
+      - name: Compile SCXvid (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p out/${{ matrix.target }}
+          cc -O2 -o out/${{ matrix.target }}/scxvid scxvid.c -lxvidcore
+          chmod +x out/${{ matrix.target }}/scxvid
+
+      - name: Compile SCXvid (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p out/${{ matrix.target }}
+          XVID_PREFIX=$(brew --prefix xvid)
+          clang -O2 -I"${XVID_PREFIX}/include" -L"${XVID_PREFIX}/lib" -o out/${{ matrix.target }}/scxvid scxvid.c -lxvidcore
+          chmod +x out/${{ matrix.target }}/scxvid
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scxvid-${{ matrix.target }}
+          path: out/${{ matrix.target }}/scxvid
