@@ -6,6 +6,7 @@ const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 
 const MODELS_DIR = path.join(os.homedir(), '.takarir-ai', 'models');
+const VAD_MODEL_PATH = path.join(MODELS_DIR, 'ggml-silero-v5.1.2.bin');
 const HF_CACHE_DIR = path.join(MODELS_DIR, 'hf-cache');
 const VENV_DIR = path.join(__dirname, '.venv');
 const LOCAL_BIN_DIR = path.join(__dirname, 'bin');
@@ -58,7 +59,7 @@ const WHISPER_MODELS = [
     id: 'anime-whisper-aligned',
     label: 'Anime Whisper + WhisperX (JP)',
     filename: 'anime-whisper-aligned.ready.json',
-    sizeHintMB: 2800,
+    sizeHintMB: 4200,
     engine: 'whisperx',
     requiresPython: true,
     asrRepo: 'litagin/anime-whisper',
@@ -245,6 +246,10 @@ function followDownload(url, destPath, modelId, redirectCount = 0) {
     const totalBytes = Number(res.headers['content-length'] || 0);
     const tmpPath = `${destPath}.part`;
     let downloadedBytes = 0;
+    const startTs = Date.now();
+    let lastLogTs = 0;
+
+    const formatMB = (b) => `${(b / (1024 * 1024)).toFixed(1)} MB`;
 
     const out = fs.createWriteStream(tmpPath);
     activeDownload = {
@@ -253,20 +258,34 @@ function followDownload(url, destPath, modelId, redirectCount = 0) {
       downloadedBytes: 0,
       totalBytes,
       percent: 0,
+      stage: 'whisper.cpp',
+      log: totalBytes > 0 ? `0.0 MB / ${formatMB(totalBytes)}` : 'Starting download...',
       error: null,
     };
 
     res.on('data', (chunk) => {
       downloadedBytes += chunk.length;
+      const now = Date.now();
+      const elapsedS = Math.max(0.2, (now - startTs) / 1000);
+      const speedMbS = (downloadedBytes / (1024 * 1024)) / elapsedS;
       const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+      const logLine = totalBytes > 0
+        ? `${formatMB(downloadedBytes)} / ${formatMB(totalBytes)} · ${speedMbS.toFixed(2)} MB/s · ${Math.floor(elapsedS)}s`
+        : `${formatMB(downloadedBytes)} · ${speedMbS.toFixed(2)} MB/s · ${Math.floor(elapsedS)}s`;
       activeDownload = {
         modelId,
         status: 'downloading',
         downloadedBytes,
         totalBytes,
         percent,
+        stage: 'whisper.cpp',
+        log: logLine,
         error: null,
       };
+      if (now - lastLogTs >= 1000) {
+        lastLogTs = now;
+        console.log(`[${modelId}] ${percent}% (whisper.cpp) — ${logLine}`);
+      }
     });
 
     res.pipe(out);
@@ -275,14 +294,19 @@ function followDownload(url, destPath, modelId, redirectCount = 0) {
       out.close(() => {
         try {
           fs.renameSync(tmpPath, destPath);
+          const finalTotal = totalBytes || downloadedBytes;
+          const doneLog = `Complete (${formatMB(finalTotal)})`;
           activeDownload = {
             modelId,
             status: 'done',
             downloadedBytes,
-            totalBytes: totalBytes || downloadedBytes,
+            totalBytes: finalTotal,
             percent: 100,
+            stage: null,
+            log: doneLog,
             error: null,
           };
+          console.log(`[${modelId}] 100% — ${doneLog}`);
         } catch (err) {
           activeDownload = {
             modelId,
@@ -290,6 +314,8 @@ function followDownload(url, destPath, modelId, redirectCount = 0) {
             downloadedBytes,
             totalBytes,
             percent: 0,
+            stage: null,
+            log: null,
             error: err.message || 'Failed to finalize downloaded model file.',
           };
         }
@@ -372,6 +398,7 @@ function runWhisperXModelDownload(pythonBin, def, percentMin, percentMax) {
 
   let stdoutBuf = '';
   let stderrBuf = '';
+  let lastLoggedLine = '';
 
   child.stdout.on('data', (chunk) => {
     stdoutBuf += chunk.toString('utf8');
@@ -383,6 +410,7 @@ function runWhisperXModelDownload(pythonBin, def, percentMin, percentMax) {
       try {
         const msg = JSON.parse(trimmed);
         if (msg.type === 'progress') {
+          const logText = msg.log ? String(msg.log) : null;
           activeDownload = {
             modelId: def.id,
             status: msg.status || 'downloading',
@@ -390,8 +418,14 @@ function runWhisperXModelDownload(pythonBin, def, percentMin, percentMax) {
             totalBytes: Number(msg.totalBytes || def.sizeHintMB * 1024 * 1024),
             percent: Number(msg.percent || percentMin),
             stage: msg.stage || null,
+            log: logText,
             error: msg.error || null,
           };
+          const verboseLine = `[${def.id}] ${activeDownload.percent}% (${activeDownload.stage || 'download'})${logText ? ` — ${logText}` : ''}`;
+          if (verboseLine !== lastLoggedLine) {
+            lastLoggedLine = verboseLine;
+            console.log(verboseLine);
+          }
         }
       } catch {
         // ignore non-JSON log lines
@@ -400,8 +434,13 @@ function runWhisperXModelDownload(pythonBin, def, percentMin, percentMax) {
   });
 
   child.stderr.on('data', (chunk) => {
-    stderrBuf += chunk.toString('utf8');
+    const s = chunk.toString('utf8');
+    stderrBuf += s;
     if (stderrBuf.length > 4000) stderrBuf = stderrBuf.slice(-4000);
+    const trimmed = s.trim();
+    if (trimmed) {
+      console.log(`[whisperx] ${trimmed.split(/\r?\n/).pop()}`);
+    }
   });
 
   child.on('error', (err) => {
@@ -460,6 +499,7 @@ function installPythonEnvThenDownload(def, basePythonBin) {
   let sizePollTimer = null;
   let stopped = false;
   let currentPkgLabel = '';
+  let lastLogLine = '';
 
   const startVenvPoll = () => {
     if (sizePollTimer) return;
@@ -470,6 +510,9 @@ function installPythonEnvThenDownload(def, basePythonBin) {
       // Map venv growth smoothly into 2%..44% of the overall bar
       const frac = Math.min(1, delta / VENV_HINT_BYTES);
       const pct = Math.min(44, Math.max(2, Math.round(2 + frac * 42)));
+      const mbDone = (delta / (1024 * 1024)).toFixed(0);
+      const mbTotal = (VENV_HINT_BYTES / (1024 * 1024)).toFixed(0);
+      const logLine = `${mbDone} / ${mbTotal} MB${currentPkgLabel ? ` · ${currentPkgLabel}` : ''}`;
       activeDownload = {
         modelId: def.id,
         status: 'downloading',
@@ -477,8 +520,14 @@ function installPythonEnvThenDownload(def, basePythonBin) {
         totalBytes: combinedTotalBytes,
         percent: pct,
         stage: currentPkgLabel ? `0/2 Installing ${currentPkgLabel}` : '0/2 Installing WhisperX',
+        log: logLine,
         error: null,
       };
+      const verboseLine = `[${def.id}] ${pct}% (${activeDownload.stage}) — ${logLine}`;
+      if (verboseLine !== lastLogLine) {
+        lastLogLine = verboseLine;
+        console.log(verboseLine);
+      }
     }, 1000);
   };
 
@@ -632,7 +681,7 @@ function startModelDownload(modelId) {
   return activeDownload;
 }
 
-function runCommand(bin, args, timeoutMs = 15 * 60 * 1000) {
+function runCommand(bin, args, timeoutMs = 15 * 60 * 1000, hooks = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { windowsHide: true });
     let stdout = '';
@@ -642,8 +691,16 @@ function runCommand(bin, args, timeoutMs = 15 * 60 * 1000) {
       reject(new Error(`Command timed out: ${path.basename(bin)}`));
     }, timeoutMs);
 
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.stdout.on('data', (d) => {
+      const s = d.toString('utf8');
+      stdout += s;
+      if (typeof hooks.onStdout === 'function') hooks.onStdout(s);
+    });
+    child.stderr.on('data', (d) => {
+      const s = d.toString('utf8');
+      stderr += s;
+      if (typeof hooks.onStderr === 'function') hooks.onStderr(s);
+    });
     child.on('error', (err) => {
       clearTimeout(timer);
       reject(err);
@@ -685,43 +742,84 @@ async function transcribeAudioBuffer({ buffer, ext = '.mp3', model = 'large-v3-t
 
   try {
     fs.writeFileSync(inputPath, buffer);
+    console.log(`[transcribe] Starting model=${def.id} lang=${language || 'auto'} bytes=${buffer.length}`);
 
-    // Convert to 16 kHz mono PCM WAV
-    await runCommand(ffmpegBin, ['-y', '-i', inputPath, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath]);
+    // Convert to 16 kHz mono PCM WAV with gentle speech-band + noise reduction (avoids pumping BGM)
+    await runCommand(ffmpegBin, [
+      '-y', '-i', inputPath,
+      '-af', 'highpass=f=100,lowpass=f=7600,afftdn=nf=-25',
+      '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath,
+    ]);
 
     if (def.engine === 'whisperx') {
       if (!pythonBin || !whisperxReady) {
         throw new Error('Python + whisperx not ready. Run: pip install whisperx transformers huggingface_hub torch');
       }
-      await runCommand(pythonBin, [
-        WHISPERX_WORKER,
-        'transcribe',
-        '--input', wavPath,
-        '--cache-dir', HF_CACHE_DIR,
-        '--asr-repo', def.asrRepo,
-        '--align-repo', def.alignRepo,
-        '--language', String(language || 'ja').trim() || 'ja',
-        '--output', jsonPath,
-      ]);
+      const t0 = Date.now();
+      let stderrBuf = '';
+      await runCommand(
+        pythonBin,
+        [
+          WHISPERX_WORKER,
+          'transcribe',
+          '--input', wavPath,
+          '--cache-dir', HF_CACHE_DIR,
+          '--asr-repo', def.asrRepo,
+          '--align-repo', def.alignRepo,
+          '--language', String(language || 'ja').trim() || 'ja',
+          '--output', jsonPath,
+        ],
+        15 * 60 * 1000,
+        {
+          onStderr: (chunk) => {
+            stderrBuf += chunk;
+            const lines = stderrBuf.split(/\r?\n/);
+            stderrBuf = lines.pop() || '';
+            for (const line of lines) {
+              if (line.trim()) console.log(line);
+            }
+          },
+          onStdout: (chunk) => {
+            const trimmed = chunk.trim();
+            if (trimmed) console.log(`[whisperx:out] ${trimmed}`);
+          },
+        }
+      );
+      if (stderrBuf.trim()) console.log(stderrBuf.trim());
       if (!fs.existsSync(jsonPath)) {
         throw new Error('whisperx_worker.py completed without producing JSON output.');
       }
-      return JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      console.log(`[transcribe] Finished model=${def.id} in ${((Date.now() - t0) / 1000).toFixed(1)}s (${(parsed.segments || []).length} segments)`);
+      return parsed;
     }
 
     if (!whisperBin) {
       throw new Error('whisper-cli not found. Install via "brew install whisper-cpp" (macOS) or place whisper-cli.exe in takarir-ai/bin (Windows).');
     }
 
-    const whisperArgs = ['-m', modelPath, '-f', wavPath, '-oj', '-of', outPrefix];
+    const whisperArgs = [
+      '-m', modelPath,
+      '-f', wavPath,
+      '-ojf',
+      '-of', outPrefix,
+      '--beam-size', '5',
+      '--best-of', '5',
+      '-mc', '0',
+      '--entropy-thold', '2.4',
+      '--logprob-thold', '-1.0',
+    ];
     const cleanLang = String(language || '').trim().toLowerCase();
     if (cleanLang && cleanLang !== 'auto') {
       whisperArgs.push('-l', cleanLang);
     } else {
       whisperArgs.push('-l', 'auto');
     }
-    if (prompt && String(prompt).trim()) {
-      whisperArgs.push('--prompt', String(prompt).trim().slice(0, 500));
+    const customPrompt = prompt && String(prompt).trim() ? String(prompt).trim().slice(0, 500) : '';
+    if (customPrompt) {
+      whisperArgs.push('--prompt', customPrompt);
+    } else if (cleanLang === 'ja') {
+      whisperArgs.push('--prompt', '日本語のアニメのセリフです。句読点を付けて正確に文字起こししてください。');
     }
 
     await runCommand(whisperBin, whisperArgs);
@@ -734,12 +832,26 @@ async function transcribeAudioBuffer({ buffer, ext = '.mp3', model = 'large-v3-t
     const entries = Array.isArray(raw.transcription) ? raw.transcription : [];
     const segments = entries
       .map((item) => {
-        const startMs = Number(item?.offsets?.from ?? 0);
-        const endMs = Number(item?.offsets?.to ?? startMs);
+        let startMs = Number(item?.offsets?.from ?? 0);
+        let endMs = Number(item?.offsets?.to ?? startMs);
+        // Refine coarse segment offsets using token-level timestamps from -ojf when available
+        const tokens = Array.isArray(item?.tokens) ? item.tokens : [];
+        const speechTokens = tokens.filter((tk) => {
+          const t = String(tk?.text || '').trim();
+          return t.length > 0 && !t.startsWith('[_');
+        });
+        if (speechTokens.length > 0) {
+          const firstFrom = Number(speechTokens[0]?.offsets?.from);
+          const lastTo = Number(speechTokens[speechTokens.length - 1]?.offsets?.to);
+          if (Number.isFinite(firstFrom) && Number.isFinite(lastTo) && lastTo > firstFrom) {
+            startMs = firstFrom;
+            endMs = lastTo;
+          }
+        }
         const text = String(item?.text || '').trim();
         return {
-          start: startMs / 1000,
-          end: Math.max(startMs / 1000, endMs / 1000),
+          start: Math.round(startMs) / 1000,
+          end: Math.round(Math.max(startMs, endMs)) / 1000,
           text,
         };
       })
