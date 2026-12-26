@@ -6,7 +6,12 @@ const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 
 const MODELS_DIR = path.join(os.homedir(), '.takarir-ai', 'models');
+const HF_CACHE_DIR = path.join(MODELS_DIR, 'hf-cache');
+const VENV_DIR = path.join(__dirname, '.venv');
 const LOCAL_BIN_DIR = path.join(__dirname, 'bin');
+const WHISPERX_WORKER = path.join(__dirname, 'whisperx_worker.py');
+const WHISPERX_PACKAGES = ['torch', 'transformers', 'huggingface_hub', 'whisperx'];
+const VENV_HINT_BYTES = 2200 * 1024 * 1024; // ~2.2 GB estimate for torch + whisperx + deps
 
 const WHISPER_MODELS = [
   {
@@ -14,6 +19,8 @@ const WHISPER_MODELS = [
     label: 'Large v3 Turbo (Recommended)',
     filename: 'ggml-large-v3-turbo.bin',
     sizeHintMB: 1620,
+    engine: 'whisper-cpp',
+    requiresPython: false,
     url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin',
     description: 'Near-identical accuracy to Groq whisper-large-v3-turbo, ~4× faster.',
   },
@@ -22,6 +29,8 @@ const WHISPER_MODELS = [
     label: 'Large v3 (Max Accuracy)',
     filename: 'ggml-large-v3.bin',
     sizeHintMB: 3095,
+    engine: 'whisper-cpp',
+    requiresPython: false,
     url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin',
     description: 'Exact OpenAI whisper-large-v3 weights (same as Groq).',
   },
@@ -30,6 +39,8 @@ const WHISPER_MODELS = [
     label: 'Medium',
     filename: 'ggml-medium.bin',
     sizeHintMB: 1533,
+    engine: 'whisper-cpp',
+    requiresPython: false,
     url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin',
     description: 'Good balance for older hardware.',
   },
@@ -38,13 +49,27 @@ const WHISPER_MODELS = [
     label: 'Small (Fast)',
     filename: 'ggml-small.bin',
     sizeHintMB: 466,
+    engine: 'whisper-cpp',
+    requiresPython: false,
     url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin',
     description: 'Lightweight download for quick tests.',
+  },
+  {
+    id: 'anime-whisper-aligned',
+    label: 'Anime Whisper + WhisperX (JP)',
+    filename: 'anime-whisper-aligned.ready.json',
+    sizeHintMB: 2800,
+    engine: 'whisperx',
+    requiresPython: true,
+    asrRepo: 'litagin/anime-whisper',
+    alignRepo: 'jonatasgrosman/wav2vec2-large-xlsr-53-japanese',
+    description: 'Stage 1 anime-whisper (Japanese) + Stage 2 Wav2Vec2 forced alignment via WhisperX.',
   },
 ];
 
 let activeDownload = null;
-// activeDownload = { modelId, status: 'downloading'|'done'|'error', downloadedBytes, totalBytes, percent, error }
+// activeDownload = { modelId, status: 'downloading'|'done'|'error', downloadedBytes, totalBytes, percent, stage?, error }
+let pythonCheckCache = { checkedAt: 0, pythonBin: null, whisperxReady: false };
 
 function findExecutable(names) {
   const isWin = process.platform === 'win32';
@@ -77,10 +102,46 @@ function findExecutable(names) {
   return null;
 }
 
+function findPythonExecutable() {
+  const isWin = process.platform === 'win32';
+  const venvCandidates = isWin
+    ? [path.join(__dirname, '.venv', 'Scripts', 'python.exe')]
+    : [path.join(__dirname, '.venv', 'bin', 'python3'), path.join(__dirname, '.venv', 'bin', 'python')];
+
+  for (const candidate of venvCandidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return findExecutable(['python3', 'python']);
+}
+
+function detectPythonTools() {
+  const now = Date.now();
+  if (now - pythonCheckCache.checkedAt < 30_000) {
+    return { pythonBin: pythonCheckCache.pythonBin, whisperxReady: pythonCheckCache.whisperxReady };
+  }
+  const pythonBin = findPythonExecutable();
+  let whisperxReady = false;
+  if (pythonBin && fs.existsSync(WHISPERX_WORKER)) {
+    try {
+      const check = spawnSync(
+        pythonBin,
+        ['-c', 'import whisperx, transformers, huggingface_hub, torch'],
+        { encoding: 'utf8', timeout: 8000 }
+      );
+      whisperxReady = check.status === 0;
+    } catch {
+      whisperxReady = false;
+    }
+  }
+  pythonCheckCache = { checkedAt: now, pythonBin, whisperxReady };
+  return { pythonBin, whisperxReady };
+}
+
 function detectWhisperTools() {
   const whisperBin = findExecutable(['whisper-cli', 'whisper-cpp', 'main']);
   const ffmpegBin = findExecutable(['ffmpeg']);
-  return { whisperBin, ffmpegBin };
+  const { pythonBin, whisperxReady } = detectPythonTools();
+  return { whisperBin, ffmpegBin, pythonBin, whisperxReady };
 }
 
 function ensureModelsDir() {
@@ -97,17 +158,23 @@ function getModelPath(modelDef) {
 
 function getWhisperStatus() {
   ensureModelsDir();
-  const { whisperBin, ffmpegBin } = detectWhisperTools();
+  const { whisperBin, ffmpegBin, pythonBin, whisperxReady } = detectWhisperTools();
   const models = WHISPER_MODELS.map((m) => {
     const filePath = getModelPath(m);
     let installed = false;
     let sizeBytes = 0;
     try {
       if (fs.existsSync(filePath)) {
-        const stat = fs.statSync(filePath);
-        if (stat.size > 10 * 1024 * 1024) {
+        if (m.engine === 'whisperx') {
+          const meta = JSON.parse(fs.readFileSync(filePath, 'utf8'));
           installed = true;
-          sizeBytes = stat.size;
+          sizeBytes = Number(meta.sizeBytes || 0);
+        } else {
+          const stat = fs.statSync(filePath);
+          if (stat.size > 10 * 1024 * 1024) {
+            installed = true;
+            sizeBytes = stat.size;
+          }
         }
       }
     } catch {
@@ -119,6 +186,8 @@ function getWhisperStatus() {
       filename: m.filename,
       sizeHintMB: m.sizeHintMB,
       description: m.description,
+      engine: m.engine || 'whisper-cpp',
+      requiresPython: Boolean(m.requiresPython),
       installed,
       sizeBytes,
     };
@@ -129,8 +198,10 @@ function getWhisperStatus() {
     platform: process.platform,
     modelsDir: MODELS_DIR,
     whisperBin,
+    pythonBin,
+    whisperxReady,
     ffmpegBin,
-    ready: Boolean(whisperBin && ffmpegBin),
+    ready: Boolean((whisperBin || whisperxReady) && ffmpegBin),
     models,
     download: activeDownload,
   };
@@ -250,6 +321,291 @@ function followDownload(url, destPath, modelId, redirectCount = 0) {
   });
 }
 
+function getDirSizeBytes(dirPath) {
+  let total = 0;
+  if (!fs.existsSync(dirPath)) return 0;
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      try {
+        if (ent.isSymbolicLink()) continue;
+        if (ent.isDirectory()) stack.push(full);
+        else if (ent.isFile()) total += fs.statSync(full).size;
+      } catch {
+        // ignore transient pip/cache files
+      }
+    }
+  }
+  return total;
+}
+
+function getVenvPythonPath() {
+  return process.platform === 'win32'
+    ? path.join(VENV_DIR, 'Scripts', 'python.exe')
+    : path.join(VENV_DIR, 'bin', 'python');
+}
+
+function runWhisperXModelDownload(pythonBin, def, percentMin, percentMax) {
+  const markerPath = getModelPath(def);
+  const child = spawn(
+    pythonBin,
+    [
+      WHISPERX_WORKER,
+      'download',
+      '--cache-dir', HF_CACHE_DIR,
+      '--asr-repo', def.asrRepo,
+      '--align-repo', def.alignRepo,
+      '--marker', markerPath,
+      '--percent-min', String(percentMin),
+      '--percent-max', String(percentMax),
+    ],
+    { windowsHide: true }
+  );
+
+  let stdoutBuf = '';
+  let stderrBuf = '';
+
+  child.stdout.on('data', (chunk) => {
+    stdoutBuf += chunk.toString('utf8');
+    const lines = stdoutBuf.split(/\r?\n/);
+    stdoutBuf = lines.pop() || '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) continue;
+      try {
+        const msg = JSON.parse(trimmed);
+        if (msg.type === 'progress') {
+          activeDownload = {
+            modelId: def.id,
+            status: msg.status || 'downloading',
+            downloadedBytes: Number(msg.downloadedBytes || 0),
+            totalBytes: Number(msg.totalBytes || def.sizeHintMB * 1024 * 1024),
+            percent: Number(msg.percent || percentMin),
+            stage: msg.stage || null,
+            error: msg.error || null,
+          };
+        }
+      } catch {
+        // ignore non-JSON log lines
+      }
+    }
+  });
+
+  child.stderr.on('data', (chunk) => {
+    stderrBuf += chunk.toString('utf8');
+    if (stderrBuf.length > 4000) stderrBuf = stderrBuf.slice(-4000);
+  });
+
+  child.on('error', (err) => {
+    activeDownload = {
+      modelId: def.id,
+      status: 'error',
+      downloadedBytes: 0,
+      totalBytes: def.sizeHintMB * 1024 * 1024,
+      percent: 0,
+      stage: null,
+      error: err.message || 'Failed to launch Python downloader.',
+    };
+  });
+
+  child.on('close', (code) => {
+    if (code === 0) {
+      activeDownload = {
+        ...activeDownload,
+        modelId: def.id,
+        status: 'done',
+        percent: 100,
+        stage: null,
+        error: null,
+      };
+    } else if (!activeDownload || activeDownload.status !== 'error') {
+      activeDownload = {
+        modelId: def.id,
+        status: 'error',
+        downloadedBytes: 0,
+        totalBytes: def.sizeHintMB * 1024 * 1024,
+        percent: 0,
+        stage: null,
+        error: stderrBuf.trim().split(/\r?\n/).pop() || `Python downloader exited with code ${code}`,
+      };
+    }
+  });
+}
+
+function installPythonEnvThenDownload(def, basePythonBin) {
+  const uvBin = findExecutable(['uv']);
+  const venvPython = getVenvPythonPath();
+  const baseVenvBytes = getDirSizeBytes(VENV_DIR);
+  const modelHintBytes = def.sizeHintMB * 1024 * 1024;
+  const combinedTotalBytes = VENV_HINT_BYTES + modelHintBytes;
+
+  activeDownload = {
+    modelId: def.id,
+    status: 'downloading',
+    downloadedBytes: 0,
+    totalBytes: combinedTotalBytes,
+    percent: 1,
+    stage: '0/2 Setting up Python',
+    error: null,
+  };
+
+  let sizePollTimer = null;
+  let stopped = false;
+  let currentPkgLabel = '';
+
+  const startVenvPoll = () => {
+    if (sizePollTimer) return;
+    sizePollTimer = setInterval(() => {
+      if (stopped) return;
+      const curBytes = getDirSizeBytes(VENV_DIR);
+      const delta = Math.max(0, curBytes - baseVenvBytes);
+      // Map venv growth smoothly into 2%..44% of the overall bar
+      const frac = Math.min(1, delta / VENV_HINT_BYTES);
+      const pct = Math.min(44, Math.max(2, Math.round(2 + frac * 42)));
+      activeDownload = {
+        modelId: def.id,
+        status: 'downloading',
+        downloadedBytes: delta,
+        totalBytes: combinedTotalBytes,
+        percent: pct,
+        stage: currentPkgLabel ? `0/2 Installing ${currentPkgLabel}` : '0/2 Installing WhisperX',
+        error: null,
+      };
+    }, 1000);
+  };
+
+  const stopVenvPoll = () => {
+    stopped = true;
+    if (sizePollTimer) {
+      clearInterval(sizePollTimer);
+      sizePollTimer = null;
+    }
+  };
+
+  const fail = (message) => {
+    stopVenvPoll();
+    activeDownload = {
+      modelId: def.id,
+      status: 'error',
+      downloadedBytes: 0,
+      totalBytes: combinedTotalBytes,
+      percent: 0,
+      stage: null,
+      error: message,
+    };
+  };
+
+  const runInstallStep = () => {
+    startVenvPoll();
+    const targetPython = fs.existsSync(venvPython) ? venvPython : basePythonBin;
+    const cmd = uvBin || targetPython;
+    const args = uvBin
+      ? ['pip', 'install', '--python', venvPython, ...WHISPERX_PACKAGES]
+      : ['-m', 'pip', 'install', '--progress-bar', 'off', ...WHISPERX_PACKAGES];
+
+    const child = spawn(cmd, args, { windowsHide: true });
+    let stderrBuf = '';
+
+    const parsePkgHint = (text) => {
+      const m = text.match(/(?:Downloading|Collecting|Installing)\s+([A-Za-z0-9_.-]+)/);
+      if (m && m[1]) currentPkgLabel = m[1].slice(0, 24);
+    };
+
+    child.stdout.on('data', (d) => parsePkgHint(d.toString('utf8')));
+    child.stderr.on('data', (d) => {
+      const s = d.toString('utf8');
+      parsePkgHint(s);
+      stderrBuf += s;
+      if (stderrBuf.length > 4000) stderrBuf = stderrBuf.slice(-4000);
+    });
+
+    child.on('error', (err) => fail(err.message || 'Failed to install Python packages.'));
+    child.on('close', (code) => {
+      stopVenvPoll();
+      if (code !== 0) {
+        fail(stderrBuf.trim().split(/\r?\n/).pop() || `Package install exited with code ${code}`);
+        return;
+      }
+      // Refresh Python readiness cache so status endpoint sees whisperxReady: true
+      pythonCheckCache = { checkedAt: 0, pythonBin: null, whisperxReady: false };
+      activeDownload = {
+        modelId: def.id,
+        status: 'downloading',
+        downloadedBytes: VENV_HINT_BYTES,
+        totalBytes: combinedTotalBytes,
+        percent: 45,
+        stage: '1/2 anime-whisper',
+        error: null,
+      };
+      runWhisperXModelDownload(venvPython, def, 45, 100);
+    });
+  };
+
+  if (fs.existsSync(venvPython)) {
+    runInstallStep();
+    return;
+  }
+
+  const venvCmd = uvBin || basePythonBin;
+  const venvArgs = uvBin ? ['venv', VENV_DIR, '--python', '3.11'] : ['-m', 'venv', VENV_DIR];
+  const venvChild = spawn(venvCmd, venvArgs, { windowsHide: true });
+  let venvErr = '';
+  venvChild.stderr.on('data', (d) => {
+    venvErr += d.toString('utf8');
+    if (venvErr.length > 2000) venvErr = venvErr.slice(-2000);
+  });
+  venvChild.on('error', (err) => fail(err.message || 'Failed to create Python virtual environment.'));
+  venvChild.on('close', (code) => {
+    if (code !== 0) {
+      fail(venvErr.trim().split(/\r?\n/).pop() || `Failed to create .venv (exit ${code})`);
+      return;
+    }
+    runInstallStep();
+  });
+}
+
+function startWhisperXDownload(def) {
+  const { pythonBin, whisperxReady } = detectPythonTools();
+  const uvBin = findExecutable(['uv']);
+
+  if (!whisperxReady) {
+    if (!pythonBin && !uvBin) {
+      throw new Error('Neither Python 3 nor uv found. Install Python 3.10+ (python.org) or uv (astral.sh/uv), then click Download again.');
+    }
+    activeDownload = {
+      modelId: def.id,
+      status: 'downloading',
+      downloadedBytes: 0,
+      totalBytes: VENV_HINT_BYTES + def.sizeHintMB * 1024 * 1024,
+      percent: 1,
+      stage: '0/2 Setting up Python',
+      error: null,
+    };
+    installPythonEnvThenDownload(def, pythonBin);
+    return activeDownload;
+  }
+
+  activeDownload = {
+    modelId: def.id,
+    status: 'downloading',
+    downloadedBytes: 0,
+    totalBytes: def.sizeHintMB * 1024 * 1024,
+    percent: 0,
+    stage: '1/2 anime-whisper',
+    error: null,
+  };
+  runWhisperXModelDownload(pythonBin, def, 0, 100);
+  return activeDownload;
+}
+
 function startModelDownload(modelId) {
   const def = getModelDef(modelId);
   if (!def) {
@@ -259,6 +615,9 @@ function startModelDownload(modelId) {
     throw new Error(`Already downloading "${activeDownload.modelId}".`);
   }
   ensureModelsDir();
+  if (def.engine === 'whisperx') {
+    return startWhisperXDownload(def);
+  }
   const destPath = getModelPath(def);
   activeDownload = {
     modelId: def.id,
@@ -266,6 +625,7 @@ function startModelDownload(modelId) {
     downloadedBytes: 0,
     totalBytes: def.sizeHintMB * 1024 * 1024,
     percent: 0,
+    stage: null,
     error: null,
   };
   followDownload(def.url, destPath, def.id);
@@ -301,18 +661,16 @@ function runCommand(bin, args, timeoutMs = 15 * 60 * 1000) {
  * { text, segments: [{ start, end, text }] }
  */
 async function transcribeAudioBuffer({ buffer, ext = '.mp3', model = 'large-v3-turbo', language = '', prompt = '' }) {
-  const { whisperBin, ffmpegBin } = detectWhisperTools();
-  if (!whisperBin) {
-    throw new Error('whisper-cli not found. Install via "brew install whisper-cpp" (macOS) or place whisper-cli.exe in takarir-ai/bin (Windows).');
-  }
-  if (!ffmpegBin) {
-    throw new Error('ffmpeg not found. Install via "brew install ffmpeg" (macOS) or "winget install Gyan.FFmpeg" (Windows).');
-  }
-
   const def = getModelDef(model);
   if (!def) {
     throw new Error(`Unknown Whisper model: ${model}`);
   }
+
+  const { whisperBin, ffmpegBin, pythonBin, whisperxReady } = detectWhisperTools();
+  if (!ffmpegBin) {
+    throw new Error('ffmpeg not found. Install via "brew install ffmpeg" (macOS) or "winget install Gyan.FFmpeg" (Windows).');
+  }
+
   const modelPath = getModelPath(def);
   if (!fs.existsSync(modelPath)) {
     throw new Error(`Model "${model}" is not downloaded yet. Click Download first.`);
@@ -328,8 +686,32 @@ async function transcribeAudioBuffer({ buffer, ext = '.mp3', model = 'large-v3-t
   try {
     fs.writeFileSync(inputPath, buffer);
 
-    // Convert to 16 kHz mono PCM WAV for whisper.cpp
+    // Convert to 16 kHz mono PCM WAV
     await runCommand(ffmpegBin, ['-y', '-i', inputPath, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath]);
+
+    if (def.engine === 'whisperx') {
+      if (!pythonBin || !whisperxReady) {
+        throw new Error('Python + whisperx not ready. Run: pip install whisperx transformers huggingface_hub torch');
+      }
+      await runCommand(pythonBin, [
+        WHISPERX_WORKER,
+        'transcribe',
+        '--input', wavPath,
+        '--cache-dir', HF_CACHE_DIR,
+        '--asr-repo', def.asrRepo,
+        '--align-repo', def.alignRepo,
+        '--language', String(language || 'ja').trim() || 'ja',
+        '--output', jsonPath,
+      ]);
+      if (!fs.existsSync(jsonPath)) {
+        throw new Error('whisperx_worker.py completed without producing JSON output.');
+      }
+      return JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    }
+
+    if (!whisperBin) {
+      throw new Error('whisper-cli not found. Install via "brew install whisper-cpp" (macOS) or place whisper-cli.exe in takarir-ai/bin (Windows).');
+    }
 
     const whisperArgs = ['-m', modelPath, '-f', wavPath, '-oj', '-of', outPrefix];
     const cleanLang = String(language || '').trim().toLowerCase();
