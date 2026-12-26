@@ -7,6 +7,7 @@ const { spawn } = require('node:child_process');
 const { parseAss, extractDialogues, applyTranslations } = require('./assParser');
 const { translateAll, translateBatch, detectBackend, resolveModel, PROVIDERS, DEFAULT_BATCH_SIZE, DEFAULT_AGY_MODEL } = require('./translator');
 const { getWhisperStatus, startModelDownload, transcribeAudioBuffer, cleanupActiveChildren } = require('./whisperManager');
+const { fetchAnimeContext, editLines } = require('./editor');
 
 const activeCliChildren = new Set();
 
@@ -594,6 +595,113 @@ const server = http.createServer((req, res) => {
       })
       .catch((err) => {
         sendJson(res, err.statusCode || 500, { error: err.message || 'Local transcription failed' });
+      });
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/anime-context') {
+    const parsedUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
+    const q = (parsedUrl.searchParams.get('q') || '').trim();
+    if (!q) {
+      sendJson(res, 400, { ok: false, error: 'Missing "q" anime title query parameter.' });
+      return;
+    }
+    fetchAnimeContext(q)
+      .then((data) => sendJson(res, 200, data))
+      .catch((err) => sendJson(res, 502, { ok: false, error: err.message || 'Anime context lookup failed.' }));
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/edit-lines') {
+    readJsonBody(req, 10 * 1024 * 1024)
+      .then(async (body) => {
+        if (!Array.isArray(body?.lines) || body.lines.length === 0) {
+          sendJson(res, 400, { ok: false, error: 'Missing or empty "lines" array.' });
+          return;
+        }
+        const abortController = new AbortController();
+        const onDisconnect = () => {
+          if (!res.writableFinished && !abortController.signal.aborted) {
+            abortController.abort();
+          }
+        };
+        req.on('aborted', onDisconnect);
+        res.on('close', onDisconnect);
+
+        const result = await editLines(body.lines, {
+          provider: typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : 'auto',
+          model: typeof body.model === 'string' ? body.model.trim() : '',
+          stylePreset: typeof body.stylePreset === 'string' ? body.stylePreset.trim() : 'natural-anime',
+          strictEyd: body.strictEyd !== false,
+          animeTitle: typeof body.animeTitle === 'string' ? body.animeTitle.trim() : '',
+          animeContext: typeof body.animeContext === 'string' ? body.animeContext.trim() : '',
+          glossary: typeof body.glossary === 'string' ? body.glossary : '',
+          signal: abortController.signal,
+        });
+        sendJson(res, 200, result);
+      })
+      .catch((err) => {
+        if (!res.writableEnded) {
+          sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Indonesian editor failed.' });
+        }
+      });
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/edit-lines-stream') {
+    readJsonBody(req, 10 * 1024 * 1024)
+      .then(async (body) => {
+        if (!Array.isArray(body?.lines) || body.lines.length === 0) {
+          sendJson(res, 400, { ok: false, error: 'Missing or empty "lines" array.' });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'Connection': 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+        const abortController = new AbortController();
+        const onDisconnect = () => {
+          if (!res.writableFinished && !abortController.signal.aborted) {
+            abortController.abort();
+          }
+        };
+        req.on('aborted', onDisconnect);
+        res.on('close', onDisconnect);
+
+        const sendEvent = (event, data) => {
+          if (abortController.signal.aborted || res.writableEnded) return;
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        };
+
+        try {
+          const result = await editLines(body.lines, {
+            provider: typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : 'auto',
+            model: typeof body.model === 'string' ? body.model.trim() : '',
+            stylePreset: typeof body.stylePreset === 'string' ? body.stylePreset.trim() : 'natural-anime',
+            strictEyd: body.strictEyd !== false,
+            animeTitle: typeof body.animeTitle === 'string' ? body.animeTitle.trim() : '',
+            animeContext: typeof body.animeContext === 'string' ? body.animeContext.trim() : '',
+            glossary: typeof body.glossary === 'string' ? body.glossary : '',
+            signal: abortController.signal,
+            onProgress: (info) => sendEvent('progress', info),
+          });
+          sendEvent('complete', result);
+        } catch (err) {
+          if (!abortController.signal.aborted) {
+            sendEvent('error', { message: err.message || 'Indonesian editor failed.' });
+          }
+        } finally {
+          if (!res.writableEnded) res.end();
+        }
+      })
+      .catch((err) => {
+        if (!res.writableEnded) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message || 'Invalid request body.' });
+        }
       });
     return;
   }

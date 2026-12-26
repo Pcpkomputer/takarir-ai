@@ -810,6 +810,8 @@ module.exports = {
   callCodex,
   callGeminiCli,
   callGeminiApi,
+  invokeBackend,
+  parseJsonResponse,
   translateBatch,
   translateAll,
 };
