@@ -72,6 +72,36 @@ let activeDownload = null;
 // activeDownload = { modelId, status: 'downloading'|'done'|'error', downloadedBytes, totalBytes, percent, stage?, error }
 let pythonCheckCache = { checkedAt: 0, pythonBin: null, whisperxReady: false };
 
+const activeChildren = new Set();
+
+function trackChild(child) {
+  if (!child) return child;
+  activeChildren.add(child);
+  const remove = () => activeChildren.delete(child);
+  child.once('exit', remove);
+  child.once('close', remove);
+  child.once('error', remove);
+  return child;
+}
+
+function cleanupActiveChildren(signal = 'SIGTERM') {
+  if (activeChildren.size === 0) return;
+  for (const child of Array.from(activeChildren)) {
+    try {
+      if (!child.killed && child.exitCode === null) {
+        child.kill(signal);
+      }
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore already-exited process
+      }
+    }
+    activeChildren.delete(child);
+  }
+}
+
 function findExecutable(names) {
   const isWin = process.platform === 'win32';
   const searchDirs = [
@@ -381,7 +411,7 @@ function getVenvPythonPath() {
 
 function runWhisperXModelDownload(pythonBin, def, percentMin, percentMax) {
   const markerPath = getModelPath(def);
-  const child = spawn(
+  const child = trackChild(spawn(
     pythonBin,
     [
       WHISPERX_WORKER,
@@ -394,7 +424,7 @@ function runWhisperXModelDownload(pythonBin, def, percentMin, percentMax) {
       '--percent-max', String(percentMax),
     ],
     { windowsHide: true }
-  );
+  ));
 
   let stdoutBuf = '';
   let stderrBuf = '';
@@ -560,7 +590,7 @@ function installPythonEnvThenDownload(def, basePythonBin) {
       ? ['pip', 'install', '--python', venvPython, ...WHISPERX_PACKAGES]
       : ['-m', 'pip', 'install', '--progress-bar', 'off', ...WHISPERX_PACKAGES];
 
-    const child = spawn(cmd, args, { windowsHide: true });
+    const child = trackChild(spawn(cmd, args, { windowsHide: true }));
     let stderrBuf = '';
 
     const parsePkgHint = (text) => {
@@ -605,7 +635,7 @@ function installPythonEnvThenDownload(def, basePythonBin) {
 
   const venvCmd = uvBin || basePythonBin;
   const venvArgs = uvBin ? ['venv', VENV_DIR, '--python', '3.11'] : ['-m', 'venv', VENV_DIR];
-  const venvChild = spawn(venvCmd, venvArgs, { windowsHide: true });
+  const venvChild = trackChild(spawn(venvCmd, venvArgs, { windowsHide: true }));
   let venvErr = '';
   venvChild.stderr.on('data', (d) => {
     venvErr += d.toString('utf8');
@@ -683,7 +713,7 @@ function startModelDownload(modelId) {
 
 function runCommand(bin, args, timeoutMs = 15 * 60 * 1000, hooks = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { windowsHide: true });
+    const child = trackChild(spawn(bin, args, { windowsHide: true }));
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -874,4 +904,5 @@ module.exports = {
   getWhisperStatus,
   startModelDownload,
   transcribeAudioBuffer,
+  cleanupActiveChildren,
 };

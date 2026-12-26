@@ -6,7 +6,23 @@ const { spawn } = require('node:child_process');
 
 const { parseAss, extractDialogues, applyTranslations } = require('./assParser');
 const { translateAll, translateBatch, detectBackend, resolveModel, PROVIDERS, DEFAULT_BATCH_SIZE, DEFAULT_AGY_MODEL } = require('./translator');
-const { getWhisperStatus, startModelDownload, transcribeAudioBuffer } = require('./whisperManager');
+const { getWhisperStatus, startModelDownload, transcribeAudioBuffer, cleanupActiveChildren } = require('./whisperManager');
+
+const activeCliChildren = new Set();
+
+function cleanupAllChildren(signal = 'SIGTERM') {
+  cleanupActiveChildren(signal);
+  for (const child of Array.from(activeCliChildren)) {
+    try {
+      if (!child.killed && child.exitCode === null) {
+        child.kill(signal);
+      }
+    } catch {
+      try { child.kill('SIGKILL'); } catch {}
+    }
+    activeCliChildren.delete(child);
+  }
+}
 
 const PORT = Number(process.env.PORT) || 3456;
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // ~25MB
@@ -151,6 +167,11 @@ function runCliMultimodal(cmd, args, { cwd, timeoutMs = 120000 } = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
       shell: process.platform === 'win32',
     });
+    activeCliChildren.add(child);
+    const untrack = () => activeCliChildren.delete(child);
+    child.once('exit', untrack);
+    child.once('close', untrack);
+    child.once('error', untrack);
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -606,6 +627,23 @@ const server = http.createServer((req, res) => {
 });
 
 if (require.main === module) {
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n[takarir-ai] Received ${signal}, stopping active child processes...`);
+    cleanupAllChildren('SIGTERM');
+    server.close(() => process.exit(0));
+    setTimeout(() => {
+      cleanupAllChildren('SIGKILL');
+      process.exit(0);
+    }, 1500).unref();
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('exit', () => cleanupAllChildren('SIGKILL'));
+
   server.listen(PORT, () => {
     console.log(`Takarir AI running at http://localhost:${PORT}`);
   });
