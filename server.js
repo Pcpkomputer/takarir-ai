@@ -9,6 +9,7 @@ const { translateAll, translateBatch, detectBackend, resolveModel, PROVIDERS, DE
 const { getWhisperStatus, startModelDownload, transcribeAudioBuffer, cleanupActiveChildren } = require('./whisperManager');
 const { fetchAnimeContext, editLines, recheckLineWithAudio } = require('./editor');
 const { getKeyframeStatus, generateKeyframes } = require('./keyframeGenerator');
+const { getTrackerStatus, trackMotionRegion } = require('./motionTracker');
 
 const activeCliChildren = new Set();
 
@@ -553,6 +554,50 @@ const server = http.createServer((req, res) => {
     } catch (err) {
       sendJson(res, 500, { ok: false, error: err.message || 'Failed to check keyframe tools.' });
     }
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/track/status') {
+    sendJson(res, 200, getTrackerStatus());
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/track') {
+    readJsonBody(req, 250 * 1024 * 1024)
+      .then(async (body) => {
+        const videoPath = typeof body?.videoPath === 'string' ? body.videoPath.trim() : '';
+        const videoBase64 = typeof body?.videoBase64 === 'string' ? body.videoBase64 : '';
+        let buffer = null;
+        if (videoBase64) {
+          const cleanB64 = videoBase64.includes(',') ? videoBase64.split(',')[1] : videoBase64;
+          buffer = Buffer.from(cleanB64, 'base64');
+        }
+        const filename = typeof body?.filename === 'string' ? body.filename : 'video.mp4';
+        const ext = path.extname(filename) || '.mp4';
+        const result = await trackMotionRegion({
+          videoPath,
+          buffer,
+          ext,
+          startSec: Number(body?.startSec) || 0,
+          endSec: Number(body?.endSec) || 0,
+          box: body?.box,
+          boxes: body?.boxes,
+          normalized: body?.normalized !== false,
+          onTrackChild: (child) => {
+            activeCliChildren.add(child);
+            const untrack = () => activeCliChildren.delete(child);
+            child.once('exit', untrack);
+            child.once('close', untrack);
+            child.once('error', untrack);
+          },
+        });
+        sendJson(res, 200, result);
+      })
+      .catch((err) => {
+        if (!res.writableEnded) {
+          sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Motion tracking failed.' });
+        }
+      });
     return;
   }
 
