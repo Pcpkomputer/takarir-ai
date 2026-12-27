@@ -71,31 +71,77 @@ function parseFraction(str) {
   return Number.isFinite(n) && n > 0 ? n : 23.976;
 }
 
-function probeFps(ffprobeBin, videoPath) {
-  if (!ffprobeBin) return 23.976;
+function probeStreamTiming(ffprobeBin, videoPath) {
+  if (!ffprobeBin) return { fps: 23.976, startTime: 0 };
   try {
     const res = spawnSync(
       ffprobeBin,
       [
         '-v', 'error',
         '-select_streams', 'v:0',
-        '-show_entries', 'stream=avg_frame_rate,r_frame_rate',
-        '-of', 'default=noprint_wrappers=1:nokey=1',
+        '-show_entries', 'stream=avg_frame_rate,r_frame_rate,start_time',
+        '-of', 'default=noprint_wrappers=1',
         videoPath,
       ],
       { encoding: 'utf8', timeout: 5000 }
     );
     if (res.status === 0 && res.stdout) {
-      const lines = res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      for (const line of lines) {
-        const val = parseFraction(line);
-        if (val > 1 && val < 240) return val;
+      let avgFps = 0;
+      let rFps = 0;
+      let startTime = 0;
+      for (const line of res.stdout.split(/\r?\n/)) {
+        const idx = line.indexOf('=');
+        if (idx === -1) continue;
+        const key = line.slice(0, idx).trim();
+        const val = line.slice(idx + 1).trim();
+        if (key === 'avg_frame_rate') {
+          const parsed = parseFraction(val);
+          if (parsed > 1 && parsed < 240) avgFps = parsed;
+        } else if (key === 'r_frame_rate') {
+          const parsed = parseFraction(val);
+          if (parsed > 1 && parsed < 240) rFps = parsed;
+        } else if (key === 'start_time') {
+          const num = Number(val);
+          if (Number.isFinite(num) && num >= 0 && num < 3600) startTime = num;
+        }
       }
+      return { fps: avgFps || rFps || 23.976, startTime };
     }
   } catch {
     // fallback default
   }
-  return 23.976;
+  return { fps: 23.976, startTime: 0 };
+}
+
+function probeFramePtsTimes(ffprobeBin, videoPath) {
+  if (!ffprobeBin) return [];
+  try {
+    const res = spawnSync(
+      ffprobeBin,
+      [
+        '-v', 'error',
+        '-select_streams', 'v:0',
+        '-show_entries', 'packet=pts_time',
+        '-of', 'csv=p=0',
+        videoPath,
+      ],
+      { encoding: 'utf8', timeout: 20000, maxBuffer: 64 * 1024 * 1024 }
+    );
+    if (res.status === 0 && res.stdout) {
+      const pts = [];
+      for (const raw of res.stdout.split(/\r?\n/)) {
+        const cleaned = raw.trim().replace(/,+$/, '');
+        if (!cleaned || cleaned === 'N/A') continue;
+        const num = Number(cleaned);
+        if (Number.isFinite(num) && num >= 0) pts.push(num);
+      }
+      pts.sort((a, b) => a - b);
+      return pts;
+    }
+  } catch {
+    // fallback to frameIndex / fps
+  }
+  return [];
 }
 
 function parseScxvidLog(logText) {
@@ -125,7 +171,7 @@ function runScxvid(ffmpegBin, scxvidBin, videoPath, logPath, onTrackChild) {
       '-i', videoPath,
       '-f', 'yuv4mpegpipe',
       '-pix_fmt', 'yuv420p',
-      '-vsync', 'drop',
+      '-fps_mode', 'passthrough',
       '-',
     ];
     const ff = spawn(ffmpegBin, ffArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -231,7 +277,8 @@ async function generateKeyframes({ videoPath, buffer, ext = '.mp4', threshold = 
     }
 
     const t0 = Date.now();
-    const fps = probeFps(ffprobeBin, targetVideo);
+    const { fps, startTime } = probeStreamTiming(ffprobeBin, targetVideo);
+    const framePts = probeFramePtsTimes(ffprobeBin, targetVideo);
     let frames = [];
     let engineUsed = 'ffmpeg';
 
@@ -251,7 +298,13 @@ async function generateKeyframes({ videoPath, buffer, ext = '.mp4', threshold = 
       engineUsed = 'ffmpeg';
     }
 
-    const timestampsSec = frames.map((f) => Number((f / fps).toFixed(3)));
+    const timestampsSec = frames.map((f) => {
+      const exactPts = framePts[f];
+      if (Number.isFinite(exactPts)) {
+        return Number(exactPts.toFixed(3));
+      }
+      return Number((startTime + f / fps).toFixed(3));
+    });
     const aegisubTxt = formatAegisubKeyframes(frames);
     console.log(`[keyframes] Done via ${engineUsed} in ${((Date.now() - t0) / 1000).toFixed(1)}s (${frames.length} keyframes @ ${fps.toFixed(3)} fps)`);
 
