@@ -550,8 +550,10 @@ function runReleaseEncode(options, onEvent, onTrackChild) {
 
     // Encoder flags
     ffArgs.push('-c:v', encoder);
+    const ALLOWED_PRESETS = new Set(['veryfast', 'medium', 'slow']);
+    const safePreset = ALLOWED_PRESETS.has(preset) ? preset : 'medium';
     if (encoder === 'libx264' || encoder === 'libx265') {
-      ffArgs.push('-crf', String(crf), '-preset', preset);
+      ffArgs.push('-crf', String(crf), '-preset', safePreset);
     } else if (encoder.includes('nvenc')) {
       ffArgs.push('-cq', String(crf), '-preset', 'p4');
     } else if (encoder.includes('videotoolbox')) {

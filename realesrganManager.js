@@ -142,6 +142,118 @@ function escapeFilterPath(filePath) {
   return String(filePath).replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
 }
 
+const ALLOWED_PRESETS = new Set(['veryfast', 'medium', 'slow']);
+
+async function encodeFramesToOutput(opts, emitLog, onTrackChild) {
+  const {
+    outDir,
+    sourcePath,
+    outputPath,
+    fpsStr,
+    encoder = 'libx264',
+    crf = 18,
+    preset = 'medium',
+    bitDepth = 8,
+    outputSize = 'native',
+    mode = 'softsub',
+    assPath = '',
+  } = opts;
+  const ffmpegBin = findSysBin('ffmpeg');
+  if (!ffmpegBin) throw new Error('ffmpeg not found.');
+
+  const ffArgs = [
+    '-y',
+    '-framerate', fpsStr || '23.976',
+    '-i', path.join(outDir, '%06d.png'),
+    '-i', sourcePath,
+  ];
+  if (mode === 'softsub' && assPath) {
+    ffArgs.push('-i', assPath);
+  }
+  const vfParts = [];
+  if (outputSize === '1080p') vfParts.push('scale=1920:1080:flags=lanczos');
+  else if (outputSize === '1440p') vfParts.push('scale=2560:1440:flags=lanczos');
+  if (mode === 'hardsub' && assPath) {
+    vfParts.push(`ass='${escapeFilterPath(assPath)}'`);
+  }
+  if (vfParts.length > 0) {
+    ffArgs.push('-vf', vfParts.join(','));
+  }
+  ffArgs.push('-map', '0:v:0', '-map', '1:a?');
+  if (mode === 'softsub' && assPath) {
+    ffArgs.push('-map', '2:s:0', '-c:s', 'ass', '-disposition:s:0', 'default');
+  }
+  const safePreset = ALLOWED_PRESETS.has(preset) ? preset : 'medium';
+  ffArgs.push('-c:v', encoder);
+  if (encoder === 'libx264' || encoder === 'libx265') {
+    ffArgs.push('-crf', String(crf), '-preset', safePreset);
+  } else if (encoder.includes('nvenc')) {
+    ffArgs.push('-cq', String(crf), '-preset', 'p4');
+  } else if (encoder.includes('videotoolbox')) {
+    ffArgs.push('-q:v', String(Math.max(1, Math.min(100, 100 - crf * 2))));
+  }
+  const pixFmt = Number(bitDepth) === 10 && !encoder.startsWith('h264_')
+    ? 'yuv420p10le'
+    : 'yuv420p';
+  ffArgs.push('-pix_fmt', pixFmt, '-c:a', 'copy', outputPath);
+
+  await runProcess(ffmpegBin, ffArgs, emitLog, onTrackChild);
+  const stat = fs.statSync(outputPath);
+  return { ok: true, outputPath, sizeBytes: stat.size };
+}
+
+async function retryRealEsrganEncode(options, onEvent, onTrackChild) {
+  const {
+    tempDir,
+    outDir,
+    sourcePath,
+    outputPath,
+    fpsStr,
+    encoder = 'libx264',
+    crf = 18,
+    preset = 'medium',
+    bitDepth = 8,
+    outputSize = 'native',
+    mode = 'softsub',
+    assContent = '',
+  } = options || {};
+
+  if (!outDir || !fs.existsSync(outDir)) {
+    throw new Error('Preserved upscaled frames folder not found.');
+  }
+  const ffmpegBin = findSysBin('ffmpeg');
+  if (!ffmpegBin) throw new Error('ffmpeg not found.');
+  if (mode === 'softsub' && assContent && String(assContent).trim() && !/\.mkv$/i.test(outputPath)) {
+    throw new Error('Softsub with ASS subtitles requires an .mkv output file.');
+  }
+  if (mode === 'hardsub' && assContent && String(assContent).trim()) {
+    const fcheck = spawnSync(ffmpegBin, ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 8000 });
+    if (!/\s(ass|subtitles)\s+V->V/.test(fcheck.stdout || '')) {
+      throw new Error('Your ffmpeg build does not include libass (needed for Hardsub). Switch to Softsub (MKV mux) or install ffmpeg with --with-libass.');
+    }
+  }
+
+  let assPath = '';
+  if (assContent && String(assContent).trim()) {
+    assPath = path.join(tempDir || path.dirname(outDir), 'subtitles.ass');
+    fs.writeFileSync(assPath, assContent, 'utf8');
+  }
+  const emitLog = (message) => onEvent?.({ type: 'log', message });
+  onEvent?.({ type: 'progress', stage: 'encode', percent: 88, message: `Retrying ffmpeg encode (${encoder})...` });
+  emitLog(`Retrying encode from preserved frames in ${outDir}...`);
+
+  const done = await encodeFramesToOutput(
+    { outDir, sourcePath, outputPath, fpsStr, encoder, crf, preset, bitDepth, outputSize, mode, assPath },
+    emitLog,
+    onTrackChild
+  );
+  if (tempDir && path.basename(tempDir).startsWith('takarir-esrgan-')) {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+  }
+  onEvent?.({ type: 'progress', stage: 'done', percent: 100, message: 'Complete!' });
+  return done;
+}
+
 async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
   const {
     sourcePath,
@@ -192,6 +304,7 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
   }
 
   const emitLog = (message) => onEvent?.({ type: 'log', message });
+  let preserveTemp = false;
   try {
     // 1. Extract frames
     onEvent?.({ type: 'progress', stage: 'extract', percent: 5, message: 'Extracting video frames...' });
@@ -240,51 +353,48 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
       clearInterval(poll);
     }
 
+    // Remove input PNGs to free space, keep outDir until encode succeeds
+    try { fs.rmSync(inDir, { recursive: true, force: true }); } catch {}
+
     // 3. Re-encode upscaled frames + original audio + subtitles
     onEvent?.({ type: 'progress', stage: 'encode', percent: 88, message: `Encoding final video (${encoder})...` });
     emitLog(`Encoding upscaled frames with ${encoder}...`);
 
-    const ffArgs = [
-      '-y',
-      '-framerate', info.fpsStr || String(info.fps || 23.976),
-      '-i', path.join(outDir, '%06d.png'),
-      '-i', sourcePath,
-    ];
-    if (mode === 'softsub' && assPath) {
-      ffArgs.push('-i', assPath);
+    try {
+      const done = await encodeFramesToOutput(
+        {
+          outDir,
+          sourcePath,
+          outputPath,
+          fpsStr: info.fpsStr || String(info.fps || 23.976),
+          encoder,
+          crf,
+          preset,
+          bitDepth,
+          outputSize,
+          mode,
+          assPath,
+        },
+        emitLog,
+        onTrackChild
+      );
+      onEvent?.({ type: 'progress', stage: 'done', percent: 100, message: 'Complete!' });
+      return done;
+    } catch (encErr) {
+      preserveTemp = true;
+      onEvent?.({
+        type: 'retry-available',
+        tempDir,
+        outDir,
+        fpsStr: info.fpsStr || String(info.fps || 23.976),
+        message: `Upscaled frames preserved at ${outDir}. Fix settings and click Retry Encode Only!`,
+      });
+      throw encErr;
     }
-    const vfParts = [];
-    if (outputSize === '1080p') vfParts.push('scale=1920:1080:flags=lanczos');
-    else if (outputSize === '1440p') vfParts.push('scale=2560:1440:flags=lanczos');
-    if (mode === 'hardsub' && assPath) {
-      vfParts.push(`ass='${escapeFilterPath(assPath)}'`);
-    }
-    if (vfParts.length > 0) {
-      ffArgs.push('-vf', vfParts.join(','));
-    }
-    ffArgs.push('-map', '0:v:0', '-map', '1:a?');
-    if (mode === 'softsub' && assPath) {
-      ffArgs.push('-map', '2:s:0', '-c:s', 'ass', '-disposition:s:0', 'default');
-    }
-    ffArgs.push('-c:v', encoder);
-    if (encoder === 'libx264' || encoder === 'libx265') {
-      ffArgs.push('-crf', String(crf), '-preset', preset);
-    } else if (encoder.includes('nvenc')) {
-      ffArgs.push('-cq', String(crf), '-preset', 'p4');
-    } else if (encoder.includes('videotoolbox')) {
-      ffArgs.push('-q:v', String(Math.max(1, Math.min(100, 100 - crf * 2))));
-    }
-    const pixFmt = Number(bitDepth) === 10 && !encoder.startsWith('h264_')
-      ? 'yuv420p10le'
-      : 'yuv420p';
-    ffArgs.push('-pix_fmt', pixFmt, '-c:a', 'copy', outputPath);
-
-    await runProcess(ffmpegBin, ffArgs, emitLog, onTrackChild);
-    const stat = fs.statSync(outputPath);
-    onEvent?.({ type: 'progress', stage: 'done', percent: 100, message: 'Complete!' });
-    return { ok: true, outputPath, sizeBytes: stat.size };
   } finally {
-    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+    if (!preserveTemp) {
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+    }
   }
 }
 
@@ -367,4 +477,5 @@ module.exports = {
   installRealEsrgan,
   previewRealEsrganFrame,
   runRealEsrganUpscale,
+  retryRealEsrganEncode,
 };
