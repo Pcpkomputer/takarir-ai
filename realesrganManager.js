@@ -151,6 +151,7 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
     encoder = 'libx264',
     crf = 18,
     preset = 'medium',
+    bitDepth = 8,
     mode = 'softsub',
     assContent = '',
   } = options || {};
@@ -266,7 +267,10 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
     } else if (encoder.includes('videotoolbox')) {
       ffArgs.push('-q:v', String(Math.max(1, Math.min(100, 100 - crf * 2))));
     }
-    ffArgs.push('-pix_fmt', 'yuv420p', '-c:a', 'copy', outputPath);
+    const pixFmt = Number(bitDepth) === 10 && !encoder.startsWith('h264_')
+      ? 'yuv420p10le'
+      : 'yuv420p';
+    ffArgs.push('-pix_fmt', pixFmt, '-c:a', 'copy', outputPath);
 
     await runProcess(ffmpegBin, ffArgs, emitLog, onTrackChild);
     const stat = fs.statSync(outputPath);
