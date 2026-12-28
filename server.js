@@ -726,6 +726,7 @@ const server = http.createServer((req, res) => {
           sourcePath: body?.sourcePath || '',
           timeSec: Number(body?.timeSec) || 0,
           scale: Number(body?.scale) === 4 ? 4 : 2,
+          model: body?.model || 'realesr-animevideov3',
         });
         sendJson(res, 200, result);
       })

@@ -147,6 +147,7 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
     sourcePath,
     outputPath,
     scale = 2,
+    model = 'realesr-animevideov3',
     encoder = 'libx264',
     crf = 18,
     preset = 'medium',
@@ -174,7 +175,8 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
   }
 
   const info = probeMedia(sourcePath);
-  const validScale = Number(scale) === 4 ? 4 : 2;
+  const chosenModel = normalizeModel(model);
+  const validScale = chosenModel === 'realesrgan-x4plus-anime' ? 4 : (Number(scale) === 4 ? 4 : 2);
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'takarir-esrgan-'));
   const inDir = path.join(tempDir, 'in');
   const outDir = path.join(tempDir, 'out');
@@ -203,7 +205,7 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
 
     // 2. Run Real-ESRGAN animevideov3 with progress polling
     onEvent?.({ type: 'progress', stage: 'upscale', percent: 15, message: `AI upscaling ${totalFrames} frames (${validScale}×)...` });
-    emitLog(`Running realesrgan-ncnn-vulkan (realesr-animevideov3, ${validScale}×) on ${totalFrames} frames...`);
+    emitLog(`Running realesrgan-ncnn-vulkan (${chosenModel}, ${validScale}×) on ${totalFrames} frames...`);
 
     const poll = setInterval(() => {
       try {
@@ -226,7 +228,7 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
       const esrArgs = [
         '-i', inDir,
         '-o', outDir,
-        '-n', 'realesr-animevideov3',
+        '-n', chosenModel,
         '-s', String(validScale),
         '-f', 'png',
       ];
@@ -282,7 +284,12 @@ function mapColorMatrix(colorSpace) {
   return 'bt709';
 }
 
-function previewRealEsrganFrame({ sourcePath, timeSec = 0, scale = 2 }) {
+const ALLOWED_MODELS = new Set(['realesr-animevideov3', 'realesrgan-x4plus-anime']);
+function normalizeModel(model) {
+  return ALLOWED_MODELS.has(model) ? model : 'realesr-animevideov3';
+}
+
+function previewRealEsrganFrame({ sourcePath, timeSec = 0, scale = 2, model = 'realesr-animevideov3' }) {
   const status = getRealEsrganStatus();
   if (!status.installed || !status.binPath) {
     throw new Error('Real-ESRGAN is not installed yet. Click Download (~45 MB) first.');
@@ -297,8 +304,9 @@ function previewRealEsrganFrame({ sourcePath, timeSec = 0, scale = 2 }) {
   const info = probeMedia(resolved);
   const inMatrix = mapColorMatrix(info.colorSpace);
   const inRange = info.colorRange === 'pc' ? 'pc' : 'tv';
+  const chosenModel = normalizeModel(model);
+  const validScale = chosenModel === 'realesrgan-x4plus-anime' ? 4 : (Number(scale) === 4 ? 4 : 2);
   const colorFixVf = `scale=in_color_matrix=${inMatrix}:in_range=${inRange}:out_range=pc,format=rgb24,setparams=colorspace=unknown:color_primaries=unknown:color_trc=unknown:range=unknown`;
-  const validScale = Number(scale) === 4 ? 4 : 2;
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'takarir-esr-prev-'));
   try {
@@ -317,7 +325,7 @@ function previewRealEsrganFrame({ sourcePath, timeSec = 0, scale = 2 }) {
       throw new Error(ext.stderr?.trim() || 'Could not extract frame for Real-ESRGAN preview');
     }
 
-    const args = ['-i', inPng, '-o', outPng, '-n', 'realesr-animevideov3', '-s', String(validScale), '-f', 'png'];
+    const args = ['-i', inPng, '-o', outPng, '-n', chosenModel, '-s', String(validScale), '-f', 'png'];
     if (status.modelsDir) args.push('-m', status.modelsDir);
     const up = spawnSync(status.binPath, args, { encoding: 'utf8', timeout: 45000 });
     if (up.status !== 0 || !fs.existsSync(outPng)) {
