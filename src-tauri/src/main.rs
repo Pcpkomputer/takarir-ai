@@ -105,7 +105,7 @@ fn main() {
                 })
                 .build(app)?;
 
-            spawn_bridge(app);
+            spawn_bridge(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())
