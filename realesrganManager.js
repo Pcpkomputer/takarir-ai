@@ -188,7 +188,7 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
     emitLog(`Extracting frames from ${info.filename}...`);
     await runProcess(
       ffmpegBin,
-      ['-y', '-v', 'error', '-i', sourcePath, '-vsync', '0', path.join(inDir, '%06d.png')],
+      ['-y', '-v', 'error', '-i', sourcePath, '-fps_mode', 'passthrough', path.join(inDir, '%06d.png')],
       emitLog,
       onTrackChild
     );
