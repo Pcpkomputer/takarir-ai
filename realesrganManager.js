@@ -166,6 +166,12 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
   if (mode === 'softsub' && assContent && String(assContent).trim() && !/\.mkv$/i.test(outputPath)) {
     throw new Error('Softsub with ASS subtitles requires an .mkv output file.');
   }
+  if (mode === 'hardsub' && assContent && String(assContent).trim()) {
+    const fcheck = spawnSync(ffmpegBin, ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 8000 });
+    if (!/\s(ass|subtitles)\s+V->V/.test(fcheck.stdout || '')) {
+      throw new Error('Your ffmpeg build does not include libass (needed for Hardsub). Switch Subtitle Mode to Softsub (MKV mux) or install ffmpeg with --with-libass.');
+    }
+  }
 
   const info = probeMedia(sourcePath);
   const validScale = Number(scale) === 4 ? 4 : 2;
