@@ -148,6 +148,7 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
     outputPath,
     scale = 2,
     model = 'realesr-animevideov3',
+    outputSize = 'native',
     encoder = 'libx264',
     crf = 18,
     preset = 'medium',
@@ -252,8 +253,14 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
     if (mode === 'softsub' && assPath) {
       ffArgs.push('-i', assPath);
     }
+    const vfParts = [];
+    if (outputSize === '1080p') vfParts.push('scale=1920:1080:flags=lanczos');
+    else if (outputSize === '1440p') vfParts.push('scale=2560:1440:flags=lanczos');
     if (mode === 'hardsub' && assPath) {
-      ffArgs.push('-vf', `ass='${escapeFilterPath(assPath)}'`);
+      vfParts.push(`ass='${escapeFilterPath(assPath)}'`);
+    }
+    if (vfParts.length > 0) {
+      ffArgs.push('-vf', vfParts.join(','));
     }
     ffArgs.push('-map', '0:v:0', '-map', '1:a?');
     if (mode === 'softsub' && assPath) {
