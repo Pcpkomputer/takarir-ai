@@ -8,9 +8,10 @@ const { spawn, spawnSync } = require('node:child_process');
 const MODELS_DIR = path.join(os.homedir(), '.takarir-ai', 'models');
 const VAD_MODEL_PATH = path.join(MODELS_DIR, 'ggml-silero-v5.1.2.bin');
 const HF_CACHE_DIR = path.join(MODELS_DIR, 'hf-cache');
-const VENV_DIR = path.join(__dirname, '.venv');
-const LOCAL_BIN_DIR = path.join(__dirname, 'bin');
-const WHISPERX_WORKER = path.join(process.env.TAKARIR_RESOURCES_DIR || __dirname, 'whisperx_worker.py');
+const RES_ROOT = process.env.TAKARIR_RESOURCES_DIR || __dirname;
+const VENV_DIR = path.join(RES_ROOT, '.venv');
+const LOCAL_BIN_DIR = path.join(RES_ROOT, 'bin');
+const WHISPERX_WORKER = path.join(RES_ROOT, 'whisperx_worker.py');
 const WHISPERX_PACKAGES = ['torch', 'transformers', 'huggingface_hub', 'whisperx'];
 const VENV_HINT_BYTES = 2200 * 1024 * 1024; // ~2.2 GB estimate for torch + whisperx + deps
 
@@ -136,8 +137,8 @@ function findExecutable(names) {
 function findPythonExecutable() {
   const isWin = process.platform === 'win32';
   const venvCandidates = isWin
-    ? [path.join(__dirname, '.venv', 'Scripts', 'python.exe')]
-    : [path.join(__dirname, '.venv', 'bin', 'python3'), path.join(__dirname, '.venv', 'bin', 'python')];
+    ? [path.join(RES_ROOT, '.venv', 'Scripts', 'python.exe')]
+    : [path.join(RES_ROOT, '.venv', 'bin', 'python3'), path.join(RES_ROOT, '.venv', 'bin', 'python')];
 
   for (const candidate of venvCandidates) {
     if (fs.existsSync(candidate)) return candidate;

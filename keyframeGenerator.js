@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
-const BIN_DIR = path.join(__dirname, 'bin');
+const BIN_DIR = path.join(process.env.TAKARIR_RESOURCES_DIR || __dirname, 'bin');
 
 function findExecutable(names, extraDirs = []) {
   const isWin = process.platform === 'win32';

@@ -1,6 +1,6 @@
 [package]
 name = "takarir-ai-tray"
-version = "1.0.0"
+version = "1.0.1"
 description = "Lightweight system-tray companion for Takarir AI local bridge (AegCanvas)"
 authors = ["Padang Perwira Yudha"]
 edition = "2021"
