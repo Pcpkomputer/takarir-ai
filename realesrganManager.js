@@ -269,8 +269,77 @@ async function runRealEsrganUpscale(options, onEvent, onTrackChild) {
   }
 }
 
+function mapColorMatrix(colorSpace) {
+  const cs = String(colorSpace || '').toLowerCase();
+  if (cs.includes('2020')) return 'bt2020';
+  if (cs.includes('601') || cs.includes('smpte170m') || cs.includes('bt470')) return 'bt601';
+  return 'bt709';
+}
+
+function previewRealEsrganFrame({ sourcePath, timeSec = 0, scale = 2 }) {
+  const status = getRealEsrganStatus();
+  if (!status.installed || !status.binPath) {
+    throw new Error('Real-ESRGAN is not installed yet. Click Download (~45 MB) first.');
+  }
+  const ffmpegBin = findSysBin('ffmpeg');
+  if (!ffmpegBin) throw new Error('ffmpeg not found.');
+  const resolved = path.resolve(String(sourcePath || '').trim());
+  if (!resolved || !fs.existsSync(resolved)) {
+    throw new Error(`File not found: ${resolved || '(empty path)'}`);
+  }
+
+  const info = probeMedia(resolved);
+  const inMatrix = mapColorMatrix(info.colorSpace);
+  const inRange = info.colorRange === 'pc' ? 'pc' : 'tv';
+  const colorFixVf = `scale=in_color_matrix=${inMatrix}:in_range=${inRange}:out_range=pc,format=rgb24,setparams=colorspace=unknown:color_primaries=unknown:color_trc=unknown:range=unknown`;
+  const validScale = Number(scale) === 4 ? 4 : 2;
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'takarir-esr-prev-'));
+  try {
+    const inPng = path.join(tempDir, 'in.png');
+    const outPng = path.join(tempDir, 'out.png');
+    const ext = spawnSync(
+      ffmpegBin,
+      [
+        '-y', '-v', 'error', '-ss', String(Math.max(0, Number(timeSec) || 0)),
+        '-i', resolved, '-vf', colorFixVf,
+        '-map_metadata', '-1', '-frames:v', '1', inPng,
+      ],
+      { encoding: 'utf8', timeout: 15000 }
+    );
+    if (ext.status !== 0 || !fs.existsSync(inPng)) {
+      throw new Error(ext.stderr?.trim() || 'Could not extract frame for Real-ESRGAN preview');
+    }
+
+    const args = ['-i', inPng, '-o', outPng, '-n', 'realesr-animevideov3', '-s', String(validScale), '-f', 'png'];
+    if (status.modelsDir) args.push('-m', status.modelsDir);
+    const up = spawnSync(status.binPath, args, { encoding: 'utf8', timeout: 45000 });
+    if (up.status !== 0 || !fs.existsSync(outPng)) {
+      throw new Error(up.stderr?.trim() || 'Real-ESRGAN failed to upscale preview frame');
+    }
+
+    const strip = spawnSync(
+      ffmpegBin,
+      [
+        '-v', 'error', '-i', outPng,
+        '-vf', 'format=rgb24,setparams=colorspace=unknown:color_primaries=unknown:color_trc=unknown:range=unknown',
+        '-map_metadata', '-1', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
+      ],
+      { maxBuffer: 48 * 1024 * 1024, timeout: 15000 }
+    );
+    const buf = strip.status === 0 && strip.stdout?.length ? strip.stdout : fs.readFileSync(outPng);
+    return {
+      ok: true,
+      imageBase64: `data:image/png;base64,${buf.toString('base64')}`,
+    };
+  } finally {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+  }
+}
+
 module.exports = {
   getRealEsrganStatus,
   installRealEsrgan,
+  previewRealEsrganFrame,
   runRealEsrganUpscale,
 };

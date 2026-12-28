@@ -22,6 +22,7 @@ const {
 const {
   getRealEsrganStatus,
   installRealEsrgan,
+  previewRealEsrganFrame,
   runRealEsrganUpscale,
 } = require('./realesrganManager');
 
@@ -715,6 +716,22 @@ const server = http.createServer((req, res) => {
       .then((status) => emit({ type: 'done', status }))
       .catch((err) => emit({ type: 'error', error: err.message || 'Real-ESRGAN install failed.' }))
       .finally(() => { if (!res.writableEnded) res.end(); });
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/realesrgan/frame') {
+    readJsonBody(req)
+      .then((body) => {
+        const result = previewRealEsrganFrame({
+          sourcePath: body?.sourcePath || '',
+          timeSec: Number(body?.timeSec) || 0,
+          scale: Number(body?.scale) === 4 ? 4 : 2,
+        });
+        sendJson(res, 200, result);
+      })
+      .catch((err) => {
+        sendJson(res, 500, { ok: false, error: err.message || 'Real-ESRGAN frame preview failed.' });
+      });
     return;
   }
 
