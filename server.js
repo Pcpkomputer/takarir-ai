@@ -26,6 +26,14 @@ const {
   runRealEsrganUpscale,
   retryRealEsrganEncode,
 } = require('./realesrganManager');
+const {
+  getMkvStatus,
+  pickLocalFolder,
+  listFontFilesInDir,
+  inspectMkv,
+  muxMkv,
+  demuxMkv,
+} = require('./mkvTool');
 
 const activeCliChildren = new Set();
 
@@ -683,6 +691,68 @@ const server = http.createServer((req, res) => {
           sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Install request failed.' });
         }
       });
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/mkv/status') {
+    sendJson(res, 200, getMkvStatus());
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/mkv/browse-folder') {
+    readJsonBody(req)
+      .then((body) => {
+        const result = pickLocalFolder(body?.title || 'Select folder');
+        const files = result.path ? listFontFilesInDir(result.path) : [];
+        sendJson(res, result.ok ? 200 : 500, { ...result, fontCount: files.length, fontFiles: files.map((f) => path.basename(f)) });
+      })
+      .catch((err) => sendJson(res, 500, { ok: false, error: err.message || 'Folder picker failed.' }));
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/mkv/inspect') {
+    readJsonBody(req)
+      .then((body) => {
+        sendJson(res, 200, inspectMkv(body?.filePath || ''));
+      })
+      .catch((err) => sendJson(res, 500, { ok: false, error: err.message || 'MKV inspect failed.' }));
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/mkv/mux') {
+    readJsonBody(req, 80 * 1024 * 1024)
+      .then((body) => {
+        sendJson(res, 200, muxMkv(body || {}));
+      })
+      .catch((err) => sendJson(res, 500, { ok: false, error: err.message || 'MKV mux failed.' }));
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/mkv/read-font') {
+    readJsonBody(req)
+      .then((body) => {
+        const filePath = path.resolve(String(body?.filePath || '').trim());
+        const ext = path.extname(filePath).toLowerCase();
+        if (!['.ttf', '.otf', '.ttc', '.woff', '.woff2'].includes(ext)) {
+          throw new Error('Only .ttf, .otf, .ttc, .woff, .woff2 font files are supported.');
+        }
+        if (!fs.existsSync(filePath)) throw new Error(`Font file not found: ${filePath}`);
+        const stat = fs.statSync(filePath);
+        if (stat.size > 30 * 1024 * 1024) throw new Error('Font file too large (max 30 MB).');
+        const mimeType = ext === '.otf' ? 'font/otf' : ext === '.woff' ? 'font/woff' : ext === '.woff2' ? 'font/woff2' : 'font/ttf';
+        const dataBase64 = fs.readFileSync(filePath).toString('base64');
+        sendJson(res, 200, { ok: true, filename: path.basename(filePath), mimeType, dataBase64 });
+      })
+      .catch((err) => sendJson(res, 500, { ok: false, error: err.message || 'Could not read font file.' }));
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/mkv/demux') {
+    readJsonBody(req)
+      .then((body) => {
+        sendJson(res, 200, demuxMkv(body || {}));
+      })
+      .catch((err) => sendJson(res, 500, { ok: false, error: err.message || 'MKV demux failed.' }));
     return;
   }
 
