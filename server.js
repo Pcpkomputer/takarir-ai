@@ -19,6 +19,11 @@ const {
   runReleaseEncode,
   runInstallPlugins,
 } = require('./releaseEncoder');
+const {
+  getRealEsrganStatus,
+  installRealEsrgan,
+  runRealEsrganUpscale,
+} = require('./realesrganManager');
 
 const activeCliChildren = new Set();
 
@@ -674,6 +679,81 @@ const server = http.createServer((req, res) => {
       .catch((err) => {
         if (!res.writableEnded) {
           sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Install request failed.' });
+        }
+      });
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/realesrgan/status') {
+    sendJson(res, 200, getRealEsrganStatus());
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/realesrgan/install') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+    const emit = (payload) => {
+      if (!res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+    const children = new Set();
+    req.on('close', () => {
+      for (const ch of Array.from(children)) {
+        try { if (!ch.killed && ch.exitCode === null) ch.kill('SIGTERM'); } catch {}
+      }
+    });
+    installRealEsrgan(emit, (child) => {
+      activeCliChildren.add(child);
+      children.add(child);
+      const untrack = () => { activeCliChildren.delete(child); children.delete(child); };
+      child.once('exit', untrack);
+      child.once('close', untrack);
+      child.once('error', untrack);
+    })
+      .then((status) => emit({ type: 'done', status }))
+      .catch((err) => emit({ type: 'error', error: err.message || 'Real-ESRGAN install failed.' }))
+      .finally(() => { if (!res.writableEnded) res.end(); });
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/realesrgan/upscale') {
+    readJsonBody(req, 50 * 1024 * 1024)
+      .then(async (body) => {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        });
+        const emit = (payload) => {
+          if (!res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        };
+        const children = new Set();
+        req.on('close', () => {
+          for (const ch of Array.from(children)) {
+            try { if (!ch.killed && ch.exitCode === null) ch.kill('SIGTERM'); } catch {}
+          }
+        });
+        try {
+          const done = await runRealEsrganUpscale(body || {}, emit, (child) => {
+            activeCliChildren.add(child);
+            children.add(child);
+            const untrack = () => { activeCliChildren.delete(child); children.delete(child); };
+            child.once('exit', untrack);
+            child.once('close', untrack);
+            child.once('error', untrack);
+          });
+          emit({ type: 'done', ...done });
+        } catch (err) {
+          emit({ type: 'error', error: err.message || 'Real-ESRGAN upscale failed.' });
+        } finally {
+          if (!res.writableEnded) res.end();
+        }
+      })
+      .catch((err) => {
+        if (!res.writableEnded) {
+          sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Upscale request failed.' });
         }
       });
     return;
