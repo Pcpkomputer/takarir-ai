@@ -62,7 +62,7 @@ jobs:
       - name: Generate Tauri icons from icon.svg
         shell: bash
         run: |
-          cargo tauri icon src-tauri/icon.svg --output src-tauri/icons
+          cargo tauri icon src-tauri/icon.svg --fit contain --output src-tauri/icons
 
       - name: Build Tauri installer
         shell: bash
