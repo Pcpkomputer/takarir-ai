@@ -54,7 +54,7 @@ function cleanupAllChildren(signal = 'SIGTERM') {
 
 const PORT = Number(process.env.PORT) || 3456;
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // ~25MB
-const PUBLIC_INDEX_PATH = path.join(__dirname, 'public', 'index.html');
+const PUBLIC_INDEX_PATH = path.join(process.env.TAKARIR_RESOURCES_DIR || __dirname, 'public', 'index.html');
 
 const EXTRA_ALLOWED_ORIGINS = (process.env.AEGCANVAS_ORIGINS || '')
   .split(',')

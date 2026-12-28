@@ -23,6 +23,7 @@
       "binaries/takarir-ai"
     ],
     "resources": {
+      "../public": "public",
       "../shaders": "shaders",
       "../tracker_worker.py": "tracker_worker.py",
       "../whisperx_worker.py": "whisperx_worker.py"
