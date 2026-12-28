@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
-const WORKER_PATH = path.join(__dirname, 'tracker_worker.py');
+const WORKER_PATH = path.join(process.env.TAKARIR_RESOURCES_DIR || __dirname, 'tracker_worker.py');
 
 function findPythonWithOpenCv() {
   const candidates = process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python'];

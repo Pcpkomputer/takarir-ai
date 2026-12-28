@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Takarir AI",
+  "version": "1.0.0",
+  "identifier": "com.aegcanvas.takarir-ai",
+  "build": {
+    "frontendDist": "../public"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "externalBin": [
+      "binaries/takarir-ai"
+    ],
+    "resources": {
+      "../shaders": "shaders",
+      "../tracker_worker.py": "tracker_worker.py",
+      "../whisperx_worker.py": "whisperx_worker.py"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

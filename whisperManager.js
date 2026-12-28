@@ -10,7 +10,7 @@ const VAD_MODEL_PATH = path.join(MODELS_DIR, 'ggml-silero-v5.1.2.bin');
 const HF_CACHE_DIR = path.join(MODELS_DIR, 'hf-cache');
 const VENV_DIR = path.join(__dirname, '.venv');
 const LOCAL_BIN_DIR = path.join(__dirname, 'bin');
-const WHISPERX_WORKER = path.join(__dirname, 'whisperx_worker.py');
+const WHISPERX_WORKER = path.join(process.env.TAKARIR_RESOURCES_DIR || __dirname, 'whisperx_worker.py');
 const WHISPERX_PACKAGES = ['torch', 'transformers', 'huggingface_hub', 'whisperx'];
 const VENV_HINT_BYTES = 2200 * 1024 * 1024; // ~2.2 GB estimate for torch + whisperx + deps
 

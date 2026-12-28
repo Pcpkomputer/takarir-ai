@@ -224,7 +224,8 @@ function getReleaseStatus() {
     { id: 'havsfunc', label: 'Dehalo (fine_dehalo)', desc: 'Built-in VapourSynth 4 dehalo (no extra plugins)', ready: true, command: 'Built-in (no install needed)' },
   ];
 
-  const shadersDir = path.join(__dirname, 'shaders');
+  const resRoot = process.env.TAKARIR_RESOURCES_DIR || __dirname;
+  const shadersDir = path.join(resRoot, 'shaders');
   const shaderMap = {
     anime4k_restore: path.join(shadersDir, 'Anime4K_Restore_CNN_M.glsl'),
     anime4k_upscale: path.join(shadersDir, 'Anime4K_Upscale_CNN_x2_M.glsl'),
