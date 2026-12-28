@@ -30,6 +30,7 @@ const {
   getMkvStatus,
   pickLocalFolder,
   listFontFilesInDir,
+  findSystemFonts,
   inspectMkv,
   muxMkv,
   demuxMkv,
@@ -725,6 +726,15 @@ const server = http.createServer((req, res) => {
         sendJson(res, 200, muxMkv(body || {}));
       })
       .catch((err) => sendJson(res, 500, { ok: false, error: err.message || 'MKV mux failed.' }));
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/mkv/find-system-fonts') {
+    readJsonBody(req)
+      .then((body) => {
+        sendJson(res, 200, findSystemFonts(body?.fontNames || []));
+      })
+      .catch((err) => sendJson(res, 500, { ok: false, error: err.message || 'System font scan failed.' }));
     return;
   }
 

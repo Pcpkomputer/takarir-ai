@@ -538,10 +538,84 @@ function demuxMkv(options) {
   throw new Error(`Unknown demux action: ${action}`);
 }
 
+function getSystemFontDirs() {
+  if (process.platform === 'darwin') {
+    return [
+      path.join(os.homedir(), 'Library', 'Fonts'),
+      '/Library/Fonts',
+      '/System/Library/Fonts/Supplemental',
+    ];
+  }
+  if (process.platform === 'win32') {
+    const dirs = ['C:\\Windows\\Fonts'];
+    if (process.env.LOCALAPPDATA) {
+      dirs.push(path.join(process.env.LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts'));
+    }
+    return dirs;
+  }
+  return [
+    path.join(os.homedir(), '.local', 'share', 'fonts'),
+    path.join(os.homedir(), '.fonts'),
+    '/usr/share/fonts',
+  ];
+}
+
+function collectFontPathsRecursive(dir, out, depth = 0) {
+  if (depth > 3 || !fs.existsSync(dir)) return;
+  const exts = new Set(['.ttf', '.otf', '.ttc']);
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isFile() && exts.has(path.extname(e.name).toLowerCase())) {
+      out.push(full);
+    } else if (e.isDirectory()) {
+      collectFontPathsRecursive(full, out, depth + 1);
+    }
+  }
+}
+
+function normalizeFontKey(str) {
+  return String(str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function findSystemFonts(fontNames = []) {
+  const targets = Array.isArray(fontNames)
+    ? fontNames.map((n) => String(n || '').trim()).filter(Boolean)
+    : [];
+  if (targets.length === 0) return { ok: true, found: {}, count: 0 };
+
+  const allFiles = [];
+  for (const d of getSystemFontDirs()) {
+    collectFontPathsRecursive(d, allFiles);
+  }
+  const indexed = allFiles.map((fp) => {
+    const base = path.basename(fp, path.extname(fp));
+    return { path: fp, norm: normalizeFontKey(base) };
+  });
+
+  const found = {};
+  for (const name of targets) {
+    const norm = normalizeFontKey(name);
+    if (!norm) continue;
+    const exact = indexed.find((f) => f.norm === norm);
+    const partial = exact || indexed.find((f) => f.norm.startsWith(norm) || f.norm.includes(norm));
+    if (partial) {
+      found[name.toLowerCase()] = partial.path;
+    }
+  }
+  return { ok: true, found, count: Object.keys(found).length };
+}
+
 module.exports = {
   getMkvStatus,
   pickLocalFolder,
   listFontFilesInDir,
+  findSystemFonts,
   inspectMkv,
   muxMkv,
   demuxMkv,
