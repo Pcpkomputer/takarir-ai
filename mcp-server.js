@@ -81,6 +81,34 @@ async function emitLiveEvent(tool, args, result) {
     };
     if (tool === 'update_lines' && Array.isArray(args?.edits)) {
       body.edits = args.edits;
+    } else if (tool === 'shift_timing') {
+      body.op = {
+        type: 'shift',
+        offsetMs: Number(args?.offset_ms) || 0,
+        startIndex: args?.start_index !== undefined ? Number(args.start_index) : undefined,
+        endIndex: args?.end_index !== undefined ? Number(args.end_index) : undefined,
+      };
+    } else if (tool === 'split_line' && result?.split_at) {
+      body.op = {
+        type: 'split',
+        lineIndex: Number(args?.line_index),
+        splitAt: String(result.split_at),
+        textA: String(args?.text_a ?? ''),
+        textB: String(args?.text_b ?? ''),
+      };
+    } else if (tool === 'merge_lines' && result?.merged_text !== undefined) {
+      body.op = {
+        type: 'merge',
+        lineIndexA: Number(args?.line_index_a),
+        lineIndexB: Number(args?.line_index_b),
+        mergedText: String(result.merged_text),
+      };
+    } else if (tool === 'add_or_delete_lines') {
+      body.op = args?.action === 'delete'
+        ? { type: 'delete', indices: Array.isArray(args?.indices) ? args.indices : [] }
+        : { type: 'add', lines: Array.isArray(args?.lines) ? args.lines : [] };
+    } else if (tool === 'manage_styles' && args?.action !== 'list') {
+      body.op = { type: 'style', action: args?.action, style: args?.style || {} };
     } else if (MUTATING_ASS_TOOLS.has(tool) && args?.ass_path && fs.existsSync(args.ass_path)) {
       const stat = fs.statSync(args.ass_path);
       if (stat.size <= 4 * 1024 * 1024) {

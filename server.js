@@ -765,6 +765,7 @@ const server = http.createServer((req, res) => {
           summary: body?.summary || '',
           assPath: body?.assPath || '',
           edits: Array.isArray(body?.edits) ? body.edits : undefined,
+          op: body?.op && typeof body.op === 'object' ? body.op : undefined,
           assContent: body?.assContent || undefined,
           seekTimeSec: typeof body?.seekTimeSec === 'number' && Number.isFinite(body.seekTimeSec) ? body.seekTimeSec : undefined,
           selectLineIndex: typeof body?.selectLineIndex === 'number' && Number.isInteger(body.selectLineIndex) ? body.selectLineIndex : undefined,
