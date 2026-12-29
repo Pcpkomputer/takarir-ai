@@ -705,7 +705,8 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && urlPath === '/api/mcp/stream') {
-    const token = String(parsedUrl.searchParams.get('token') || '').trim();
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const token = String(reqUrl.searchParams.get('token') || '').trim();
     if (!token) {
       sendJson(res, 401, { ok: false, error: 'Missing token query parameter.' });
       return;
@@ -739,7 +740,8 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && urlPath === '/api/mcp/session') {
-    const token = String(parsedUrl.searchParams.get('token') || req.headers['x-mcp-token'] || '').trim();
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const token = String(reqUrl.searchParams.get('token') || req.headers['x-mcp-token'] || '').trim();
     if (!token) {
       sendJson(res, 200, { ok: true, active: false, tabs: 0 });
       return;
