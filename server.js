@@ -764,7 +764,10 @@ const server = http.createServer((req, res) => {
           tool: body?.tool || '',
           summary: body?.summary || '',
           assPath: body?.assPath || '',
+          edits: Array.isArray(body?.edits) ? body.edits : undefined,
           assContent: body?.assContent || undefined,
+          seekTimeSec: typeof body?.seekTimeSec === 'number' && Number.isFinite(body.seekTimeSec) ? body.seekTimeSec : undefined,
+          selectLineIndex: typeof body?.selectLineIndex === 'number' && Number.isInteger(body.selectLineIndex) ? body.selectLineIndex : undefined,
           ts: Date.now(),
         });
         let delivered = 0;

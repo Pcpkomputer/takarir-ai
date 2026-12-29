@@ -36,6 +36,7 @@ const MCP_TOKEN = String(process.env.TAKARIR_MCP_TOKEN || '').trim();
 const REQUIRE_AUTH = process.env.TAKARIR_MCP_REQUIRE_AUTH !== '0';
 
 const MUTATING_ASS_TOOLS = new Set([
+  'load_script',
   'update_lines',
   'split_line',
   'merge_lines',
@@ -78,13 +79,25 @@ async function emitLiveEvent(tool, args, result) {
       assPath: args?.ass_path || '',
       summary: `${tool} completed`,
     };
-    if (MUTATING_ASS_TOOLS.has(tool) && args?.ass_path && fs.existsSync(args.ass_path)) {
+    if (tool === 'update_lines' && Array.isArray(args?.edits)) {
+      body.edits = args.edits;
+    } else if (MUTATING_ASS_TOOLS.has(tool) && args?.ass_path && fs.existsSync(args.ass_path)) {
       const stat = fs.statSync(args.ass_path);
-      if (stat.size <= 15 * 1024 * 1024) {
+      if (stat.size <= 4 * 1024 * 1024) {
         body.assContent = fs.readFileSync(args.ass_path, 'utf8');
       }
     }
-    if (tool === 'update_lines' && result?.updated !== undefined) {
+    if (tool === 'load_script' && args?.ass_path) {
+      body.summary = `Loaded ${path.basename(args.ass_path)}`;
+    } else if (tool === 'seek_video' && typeof result?.time_sec === 'number') {
+      body.seekTimeSec = result.time_sec;
+      if (typeof result?.line_index === 'number' && Number.isInteger(result.line_index)) {
+        body.selectLineIndex = result.line_index;
+      }
+      body.summary = typeof result?.line_index === 'number'
+        ? `Seeked to line ${result.line_index} (${result.time_sec.toFixed(2)}s)`
+        : `Seeked to ${result.time_sec.toFixed(2)}s`;
+    } else if (tool === 'update_lines' && result?.updated !== undefined) {
       body.summary = `Updated ${result.updated} line(s)`;
     } else if (tool === 'snap_timing' && result?.snapped_points !== undefined) {
       body.summary = `Snapped ${result.snapped_points} timing point(s)`;
@@ -268,10 +281,12 @@ async function fetchGoogleFontTtfUrls(fontName) {
   return urls;
 }
 
-// ---------- Tool definitions (27 tools) ----------
+// ---------- Tool definitions (29 tools) ----------
 
 const TOOLS = [
   // 1. Read & diagnose
+  { name: 'load_script', description: 'Load an ASS subtitle file into the connected AegCanvas browser tab (replacing the current script) and return its summary.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' } }, required: ['ass_path'] } },
+  { name: 'seek_video', description: 'Seek the video player in the connected AegCanvas browser tab to a timestamp (time_sec) or to the start of a 0-indexed subtitle line (requires ass_path + line_index).', inputSchema: { type: 'object', properties: { time_sec: { type: 'number' }, ass_path: { type: 'string' }, line_index: { type: 'number' } } } },
   { name: 'get_script_overview', description: 'Return ASS script summary: line count, styles, fonts, duration, avg/max CPS.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' } }, required: ['ass_path'] } },
   { name: 'read_lines', description: 'Read a range of dialogue/comment lines (0-indexed) with timing, duration, CPS, style, actor, text, and nearby keyframes.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, start: { type: 'number', default: 0 }, end: { type: 'number', default: 40 }, keyframes_path: { type: 'string' } }, required: ['ass_path'] } },
   { name: 'find_issues', description: 'Scan ASS script for high CPS, too-short/too-long lines, overlaps, awkward breaks, and near-keyframe misses.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, keyframes_path: { type: 'string' }, max_cps: { type: 'number', default: 20 } }, required: ['ass_path'] } },
@@ -311,6 +326,30 @@ const TOOLS = [
 
 async function callTool(name, args = {}) {
   switch (name) {
+    case 'seek_video': {
+      let timeSec = typeof args.time_sec === 'number' && Number.isFinite(args.time_sec) ? args.time_sec : null;
+      let lineIndex = typeof args.line_index === 'number' && Number.isInteger(args.line_index) ? args.line_index : null;
+      let lineText = undefined;
+      if (lineIndex !== null) {
+        if (!args.ass_path) throw new Error('ass_path is required when line_index is provided.');
+        const doc = loadAssDoc(args.ass_path);
+        const ev = doc.events[lineIndex];
+        if (!ev) throw new Error(`Line index ${lineIndex} out of range (0..${doc.events.length - 1}).`);
+        timeSec = ev._startSec;
+        lineText = ev.Text;
+      }
+      if (timeSec === null || timeSec < 0) {
+        throw new Error('Provide either a non-negative time_sec or ass_path + line_index.');
+      }
+      return {
+        ok: true,
+        time_sec: Number(timeSec.toFixed(3)),
+        line_index: lineIndex,
+        text: lineText,
+      };
+    }
+
+    case 'load_script':
     case 'get_script_overview': {
       const doc = loadAssDoc(args.ass_path);
       const active = doc.events.filter((e) => !e._isComment);
