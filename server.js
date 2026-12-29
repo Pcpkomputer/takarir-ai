@@ -727,6 +727,17 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && urlPath === '/api/mcp/info') {
+    const mcpServerPath = path.join(process.env.TAKARIR_RESOURCES_DIR || __dirname, 'mcp-server.js');
+    sendJson(res, 200, {
+      ok: true,
+      mcpServerPath,
+      exists: fs.existsSync(mcpServerPath),
+      nodeExecPath: process.execPath,
+    });
+    return;
+  }
+
   if (req.method === 'GET' && urlPath === '/api/mcp/session') {
     const token = String(parsedUrl.searchParams.get('token') || req.headers['x-mcp-token'] || '').trim();
     if (!token) {
