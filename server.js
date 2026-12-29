@@ -37,6 +37,15 @@ const {
 } = require('./mkvTool');
 
 const activeCliChildren = new Set();
+const mcpClients = new Map(); // res -> { token, connectedAt }
+
+function getActiveMcpTabs(token) {
+  let count = 0;
+  for (const meta of mcpClients.values()) {
+    if (!token || meta.token === token) count++;
+  }
+  return count;
+}
 
 function cleanupAllChildren(signal = 'SIGTERM') {
   cleanupActiveChildren(signal);
@@ -692,6 +701,69 @@ const server = http.createServer((req, res) => {
           sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Install request failed.' });
         }
       });
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/mcp/stream') {
+    const token = String(parsedUrl.searchParams.get('token') || '').trim();
+    if (!token) {
+      sendJson(res, 401, { ok: false, error: 'Missing token query parameter.' });
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+    mcpClients.set(res, { token, connectedAt: Date.now() });
+    res.write(`data: ${JSON.stringify({ type: 'connected', ts: Date.now() })}\n\n`);
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) res.write(': ping\n\n');
+    }, 25000);
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      mcpClients.delete(res);
+    });
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/mcp/session') {
+    const token = String(parsedUrl.searchParams.get('token') || req.headers['x-mcp-token'] || '').trim();
+    if (!token) {
+      sendJson(res, 200, { ok: true, active: false, tabs: 0 });
+      return;
+    }
+    const tabs = getActiveMcpTabs(token);
+    sendJson(res, 200, { ok: true, active: tabs > 0, tabs });
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/mcp/event') {
+    readJsonBody(req, 30 * 1024 * 1024)
+      .then((body) => {
+        const token = String(req.headers['x-mcp-token'] || body?.token || '').trim();
+        if (!token) {
+          sendJson(res, 401, { ok: false, error: 'Missing x-mcp-token header.' });
+          return;
+        }
+        const payload = JSON.stringify({
+          type: 'mcp-event',
+          tool: body?.tool || '',
+          summary: body?.summary || '',
+          assPath: body?.assPath || '',
+          assContent: body?.assContent || undefined,
+          ts: Date.now(),
+        });
+        let delivered = 0;
+        for (const [clientRes, meta] of mcpClients.entries()) {
+          if (meta.token === token && !clientRes.writableEnded) {
+            clientRes.write(`data: ${payload}\n\n`);
+            delivered++;
+          }
+        }
+        sendJson(res, 200, { ok: true, delivered });
+      })
+      .catch((err) => sendJson(res, 500, { ok: false, error: err.message || 'MCP event broadcast failed.' }));
     return;
   }
 

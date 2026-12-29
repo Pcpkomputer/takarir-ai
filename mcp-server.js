@@ -31,6 +31,75 @@ const { findSystemFonts, inspectMkv, muxMkv, demuxMkv } = require('./mkvTool');
 
 const SERVER_INFO = { name: 'takarir-ai-mcp', version: '1.0.0' };
 const PROTOCOL_VERSION = '2024-11-05';
+const BRIDGE_URL = String(process.env.TAKARIR_BRIDGE_URL || 'http://localhost:3456').replace(/\/+$/, '');
+const MCP_TOKEN = String(process.env.TAKARIR_MCP_TOKEN || '').trim();
+const REQUIRE_AUTH = process.env.TAKARIR_MCP_REQUIRE_AUTH !== '0';
+
+const MUTATING_ASS_TOOLS = new Set([
+  'update_lines',
+  'split_line',
+  'merge_lines',
+  'add_or_delete_lines',
+  'manage_styles',
+  'shift_timing',
+  'snap_timing',
+]);
+
+async function requireLiveSession() {
+  if (!REQUIRE_AUTH) return;
+  if (!MCP_TOKEN) {
+    throw new Error(
+      'Login required: open AegCanvas, click "Connect MCP", copy your config with TAKARIR_MCP_TOKEN, and restart your MCP client.'
+    );
+  }
+  try {
+    const resp = await fetch(`${BRIDGE_URL}/api/mcp/session?token=${encodeURIComponent(MCP_TOKEN)}`);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.active) {
+      throw new Error(
+        'No logged-in AegCanvas browser tab is connected for this token. Open AegCanvas (/canvas) while takarir-ai is running.'
+      );
+    }
+  } catch (err) {
+    if (err.message?.includes('No logged-in AegCanvas') || err.message?.includes('Login required')) {
+      throw err;
+    }
+    throw new Error(
+      `Cannot reach takarir-ai (${BRIDGE_URL}). Start Takarir AI and open a logged-in AegCanvas (/canvas) tab.`
+    );
+  }
+}
+
+async function emitLiveEvent(tool, args, result) {
+  if (!MCP_TOKEN) return;
+  try {
+    const body = {
+      tool,
+      assPath: args?.ass_path || '',
+      summary: `${tool} completed`,
+    };
+    if (MUTATING_ASS_TOOLS.has(tool) && args?.ass_path && fs.existsSync(args.ass_path)) {
+      const stat = fs.statSync(args.ass_path);
+      if (stat.size <= 15 * 1024 * 1024) {
+        body.assContent = fs.readFileSync(args.ass_path, 'utf8');
+      }
+    }
+    if (tool === 'update_lines' && result?.updated !== undefined) {
+      body.summary = `Updated ${result.updated} line(s)`;
+    } else if (tool === 'snap_timing' && result?.snapped_points !== undefined) {
+      body.summary = `Snapped ${result.snapped_points} timing point(s)`;
+    } else if (tool === 'manage_styles') {
+      body.summary = `Updated style (${args?.style?.Name || args?.action})`;
+    }
+    await fetch(`${BRIDGE_URL}/api/mcp/event`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-mcp-token': MCP_TOKEN },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    // non-fatal
+  }
+}
 
 // ---------- ASS helpers (lossless section preservation) ----------
 
@@ -709,7 +778,9 @@ rl.on('line', async (line) => {
   }
   if (method === 'tools/call') {
     try {
+      await requireLiveSession();
       const result = await callTool(params?.name, params?.arguments || {});
+      void emitLiveEvent(params?.name, params?.arguments || {}, result);
       send({
         jsonrpc: '2.0',
         id,
