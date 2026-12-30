@@ -29,7 +29,7 @@ const { probeMedia, generateVpyScript, renderFramePreview, runReleaseEncode } = 
 const { runRealEsrganUpscale } = require('./realesrganManager');
 const { findSystemFonts, inspectMkv, muxMkv, demuxMkv } = require('./mkvTool');
 
-const SERVER_INFO = { name: 'takarir-ai-mcp', version: '1.0.0' };
+const SERVER_INFO = { name: 'takarir-ai-mcp', version: '1.1.0' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BRIDGE_URL = String(process.env.TAKARIR_BRIDGE_URL || 'http://localhost:3456').replace(/\/+$/, '');
 const MCP_TOKEN = String(process.env.TAKARIR_MCP_TOKEN || '').trim();

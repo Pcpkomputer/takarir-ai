@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Takarir AI",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "identifier": "com.aegcanvas.takarir-ai",
   "build": {
     "frontendDist": "../public"
@@ -27,7 +27,16 @@
       "../shaders": "shaders",
       "../bin": "bin",
       "../tracker_worker.py": "tracker_worker.py",
-      "../whisperx_worker.py": "whisperx_worker.py"
+      "../whisperx_worker.py": "whisperx_worker.py",
+      "../mcp-server.js": "mcp-server.js",
+      "../keyframeGenerator.js": "keyframeGenerator.js",
+      "../motionTracker.js": "motionTracker.js",
+      "../editor.js": "editor.js",
+      "../translator.js": "translator.js",
+      "../whisperManager.js": "whisperManager.js",
+      "../releaseEncoder.js": "releaseEncoder.js",
+      "../realesrganManager.js": "realesrganManager.js",
+      "../mkvTool.js": "mkvTool.js"
     },
     "icon": [
       "icons/32x32.png",

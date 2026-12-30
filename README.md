@@ -4,7 +4,7 @@
   <p><strong>Local companion bridge, desktop tray app, and MCP server for <a href="https://github.com/Pcpkomputer/aegcanvas-new">AegCanvas</a> &amp; AI fansubbing.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/desktop-v1.0.1-black?style=flat-square" alt="Desktop v1.0.1" />
+    <img src="https://img.shields.io/badge/desktop-v1.1.0-black?style=flat-square" alt="Desktop v1.1.0" />
     <img src="https://img.shields.io/badge/Node.js-18%2B-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 18+" />
     <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/MCP-27%20Tools-7C3AED?style=flat-square" alt="MCP 27 Tools" />
