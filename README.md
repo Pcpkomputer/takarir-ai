@@ -1,126 +1,127 @@
-# Takarir AI
+<div align="center">
+  <img src="./src-tauri/icon.svg" alt="Takarir AI Logo" width="96" height="96" />
+  <h1>Takarir AI</h1>
+  <p><strong>Local companion bridge, desktop tray app, and MCP server for <a href="https://github.com/Pcpkomputer/aegcanvas-new">AegCanvas</a> &amp; AI fansubbing.</strong></p>
 
-Lightweight local Node.js `.ass` (Advanced SubStation Alpha) subtitle translator to natural Indonesian.
+  <p>
+    <img src="https://img.shields.io/badge/desktop-v1.0.1-black?style=flat-square" alt="Desktop v1.0.1" />
+    <img src="https://img.shields.io/badge/Node.js-18%2B-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 18+" />
+    <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
+    <img src="https://img.shields.io/badge/MCP-27%20Tools-7C3AED?style=flat-square" alt="MCP 27 Tools" />
+    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555555?style=flat-square" alt="macOS | Windows" />
+  </p>
+
+  <p>
+    <a href="#features">Features</a> ·
+    <a href="#getting-started">Getting Started</a> ·
+    <a href="#desktop-app">Desktop App</a> ·
+    <a href="#mcp-server">MCP Server</a> ·
+    <a href="#architecture">Architecture</a>
+  </p>
+</div>
+
+---
+
+## Overview
+
+**Takarir AI** runs locally on your machine (`http://localhost:3456`) to handle everything the browser can't do fast or natively: `.ass` translation to natural Indonesian, WhisperX speech transcription, VapourSynth &amp; Real-ESRGAN video encoding, MKV muxing/demuxing with OS font detection, motion tracking, and a zero-dependency **Model Context Protocol (MCP)** server with 27 tools synced live to AegCanvas.
 
 ## Features
 
-- **Minimal Dependencies:** Uses only `ass-parser` and `ass-stringify` (plus Node.js built-ins).
-- **Format & Style Preservation:** Keeps `[Script Info]`, `[V4+ Styles]`, `[Fonts]`, `Comment` lines, `{\p1}` vector drawings, inline ASS override tags (`{\pos(...)}`, `{\an8}`, `{\i1}`, etc.), and `\N` line breaks intact.
-- **Smart Style Filtering:** Detects all `Dialogue` styles with line counts and pre-unchecks common non-dialogue styles (`Signs`, `Sign`, `Romaji`, `Kanji`, `OP`, `ED`, etc.) while allowing any style to be toggled.
-- **Batch Translation with Speaker Context:** Translates in batches (default 70 lines) to preserve pronoun/honorific consistency and streams live progress via Server-Sent Events (SSE).
+- **Natural Indonesian `.ass` Translation:** Preserves `[Script Info]`, `[V4+ Styles]`, `[Fonts]`, `Comment` lines, `{\p1}` vector drawings, and inline override tags (`\pos`, `\an8`, `\i1`, `\N`) with smart style filtering and live SSE streaming.
+- **Multi-Backend AI Support:** Uses `agy` CLI (Google AI Pro) by default, with automatic fallback to `gemini` CLI or `GEMINI_API_KEY` REST API.
+- **Release Encoder &amp; Filters:** VapourSynth script generation with GLSL shaders (`Anime4K`, `FSRCNNX`), denoise/deband/dehalo, softsub/hardsub encoding, and 8-bit/10-bit output.
+- **Real-ESRGAN Upscaling:** On-demand model management (`realesr-animevideov3`, `realesrgan-x4plus-anime`), single-frame preview, and retryable final encode.
+- **MKV Muxer / Demuxer &amp; Font Collector:** Inspect, demux, and mux MKVs with chapters and system font auto-detection across macOS and Windows.
+- **WhisperX &amp; Keyframes:** Speech-to-text transcription/alignment, audio clip extraction, keyframe generation, and motion tracking workers.
+- **Live MCP Server (`mcp-server.js`):** 27 stdio JSON-RPC 2.0 tools allowing AI agents to read, translate, time, snap, split, merge, style, QC, seek, extract audio/frames, download fonts, and mux — synced live to an open AegCanvas tab via SSE.
 
-## Requirements & Backend Setup
+## Getting Started
 
-- **Node.js** v18+ (uses built-in `fetch`, `node:http`, `node:fs`, `node:path`, `node:child_process`).
-- **Translation Backend** (at least one):
+### Prerequisites
 
-### Primary: `agy` CLI (Google AI Pro)
+- **Node.js** 18+ (built-in `fetch`, `http`, `fs`, `path`, `child_process`)
+- **Translation backend** (at least one):
+  - **Primary:** `agy` CLI — run `agy login` (verify with `agy login --status`, list models with `agy models`)
+  - **Fallback:** `gemini` CLI or `GEMINI_API_KEY` environment variable
+- *Optional (for media tools):* `ffmpeg`, VapourSynth (`vspipe`), Python 3 for WhisperX / motion tracking
 
-1. Sign in with your Google email / Google AI Pro account:
-   ```bash
-   agy login
-   ```
-   *(If running in a headless environment, use `agy login --no-browser` to print the sign-in URL and paste the auth code.)*
-2. Verify your login status:
-   ```bash
-   agy login --status
-   ```
-3. List available models (defaults to `gemini-4-neon-low`, overridable via `AGY_MODEL`):
-   ```bash
-   agy models
-   ```
-
-### Fallback: `gemini` CLI or `GEMINI_API_KEY`
-
-If `agy` is unavailable or fails, `translator.js` automatically falls back to the `gemini` CLI or direct Gemini REST API (`gemini-2.5-flash`) using `process.env.GEMINI_API_KEY`.
-
-## Installation & Usage
+### Run from Source
 
 ```bash
 npm install
 npm start
 ```
 
-Or run with custom environment variables:
+With custom environment variables:
 
 ```bash
 PORT=3456 AGY_MODEL=gemini-4-neon-low GEMINI_API_KEY=your_key_here node server.js
 ```
 
-Open [http://localhost:3456](http://localhost:3456) in your browser:
+Open [http://localhost:3456](http://localhost:3456) to use the built-in web UI, or keep it running alongside [**AegCanvas**](https://github.com/Pcpkomputer/aegcanvas-new).
 
-1. Drag and drop a `.ass` subtitle file (or click **Choose .ass File**).
-2. Review detected `Dialogue` styles and toggle which styles to include or exclude.
-3. Click **Translate to Indonesian** to stream batch translations and view the live side-by-side preview.
-4. Click **Download `.id.ass`** once translation completes.
+## Desktop App
+
+Prefer a one-click background tray app? **Takarir AI** is packaged as a headless **Tauri v2** sidecar app (`src-tauri/`) with bundled `public/`, `shaders/`, `bin/`, and Python workers.
+
+- Download installers from [**GitHub Releases**](https://github.com/Pcpkomputer/takarir-ai/releases) (macOS `.dmg` / Windows installers, built via `.github/workflows/build-desktop.yml`).
+- Launch from your menu bar / system tray and click **Open Takarir AI Web UI**.
+
+## MCP Server
+
+`mcp-server.js` exposes **27 fansubbing tools** over stdio JSON-RPC 2.0 with zero extra npm dependencies. It requires a JWT token generated from AegCanvas (`Connect MCP` modal on `/canvas`).
+
+```json
+{
+  "mcpServers": {
+    "takarir-ai": {
+      "command": "node",
+      "args": ["/path/to/takarir-ai/mcp-server.js"],
+      "env": {
+        "TAKARIR_MCP_TOKEN": "<token-from-aegcanvas>",
+        "TAKARIR_BRIDGE_URL": "http://localhost:3456"
+      }
+    }
+  }
+}
+```
 
 ## Architecture
 
-- `server.js` — Zero-dependency Node.js HTTP server (`GET /`, `GET /api/status`, `POST /api/parse`, `POST /translate-stream` over SSE with `AbortController` disconnect handling).
-- `assParser.js` — Parses `.ass` files with `ass-parser`, extracts eligible `Dialogue` lines (skipping `{\p1}` vector drawings and excluded styles), and re-serializes translated lines via `ass-stringify`.
-- `translator.js` — Detects `agy` / `gemini` / `GEMINI_API_KEY` backends and translates dialogue batches with speaker context, ASS tag preservation, strict JSON validation, and retries.
-- `public/index.html` — Vanilla HTML/CSS/JS dark-mode UI with live SSE progress and side-by-side preview.
+| File / Folder | Purpose |
+| --- | --- |
+| `server.js` | HTTP &amp; SSE bridge server (`localhost:3456`), MCP live stream (`/api/mcp/*`) |
+| `mcp-server.js` | Zero-dependency stdio JSON-RPC 2.0 MCP server (27 tools) |
+| `assParser.js` | `.ass` parser &amp; serializer preserving tags, styles, and drawings |
+| `translator.js` | Batch translation engine (`agy` / `gemini` / REST API fallback) |
+| `editor.js` | AI line editing and QC helpers |
+| `mkvTool.js` | MKV inspect/mux/demux &amp; OS system font scanner |
+| `releaseEncoder.js` | VapourSynth filter builder, shader pipeline &amp; ffmpeg encoder |
+| `realesrganManager.js` | On-demand Real-ESRGAN binary/model manager &amp; encoder |
+| `whisperManager.js` / `whisperx_worker.py` | WhisperX transcription &amp; alignment |
+| `motionTracker.js` / `tracker_worker.py` | Motion tracking worker |
+| `keyframeGenerator.js` | Video keyframe extraction |
+| `shaders/` | Bundled `Anime4K` &amp; `FSRCNNX` GLSL shaders |
+| `src-tauri/` | Tauri v2 desktop tray app wrapper &amp; app icon |
+| `public/` | Built-in standalone dark-mode web UI |
 
-## Example Translation (English → Indonesian)
-
-### Before (English)
+## Example Translation (EN → ID)
 
 ```ass
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:00.00,0:00:03.69,Roboto Medium (Signs),,0,0,0,,{\pos(960,181.4)}Kyouran Reijou Nia Liston Mini Anime
-Dialogue: 0,0:00:00.00,0:00:03.69,Roboto Medium (Signs),,0,0,0,,{\pos(960,973.4)}My Dog is Even Faster Memorandum
+; Before (English)
 Dialogue: 0,0:00:05.19,0:00:07.78,Roboto Medium,,0,0,0,,I... I lost.
-Dialogue: 0,0:00:08.21,0:00:10.19,Roboto Medium,,0,0,0,,Well then, off to strike the set...
 Dialogue: 0,0:00:09.61,0:00:12.78,Roboto Medium,,0,0,0,,{\an8}One more time!\NLet's have one more match, Nia!
-Dialogue: 0,0:00:13.71,0:00:15.15,Roboto Medium,,0,0,0,,But...
-Dialogue: 0,0:00:15.15,0:00:16.69,Roboto Medium,,0,0,0,,To tell you the truth...
-Dialogue: 0,0:00:16.79,0:00:20.58,Roboto Medium,,0,0,0,,I was running while\Nwearing weighted wristbands.
-Dialogue: 0,0:00:21.02,0:00:22.89,Roboto Medium,,0,0,0,,Now then, once more!
-Dialogue: 0,0:00:24.31,0:00:25.79,Roboto Medium,,0,0,0,,Okay...
-Dialogue: 0,0:00:27.26,0:00:30.05,Roboto Medium,,0,0,0,,I... I lost.
-Dialogue: 0,0:00:32.94,0:00:34.24,Roboto Medium,,0,0,0,,Well then, now...
-Dialogue: 0,0:00:33.67,0:00:34.99,Roboto Medium,,0,0,0,,{\an8}I'm not done yet!
-Dialogue: 0,0:00:35.21,0:00:40.11,Roboto Medium,,0,0,0,,It looks like it's finally time to use the\NAltoire family's secret running style.
-Dialogue: 0,0:00:40.48,0:00:42.91,Roboto Medium,,0,0,0,,Why didn't you use it a moment ago...?
-Dialogue: 0,0:00:42.91,0:00:44.69,Roboto Medium,,0,0,0,,Now then, once more!
-Dialogue: 0,0:00:49.37,0:00:51.64,Roboto Medium,,0,0,0,,I lost again!
-Dialogue: 0,0:00:54.87,0:00:57.43,Roboto Medium,,0,0,0,,Do you want me to give you a handicap?
 Dialogue: 0,0:00:58.45,0:01:01.55,Roboto Medium,,0,0,0,,Winning in such a way would bring\Nshame upon the Altoire family.
-Dialogue: 0,0:01:02.53,0:01:05.90,Roboto Medium,,0,0,0,,But... if you're willing to go that far...
-Dialogue: 0,0:01:10.30,0:01:10.98,Roboto Medium,,0,0,0,,Nia...
-Dialogue: 0,0:01:11.65,0:01:13.85,Roboto Medium,,0,0,0,,After resting for a bit...
-Dialogue: 0,0:01:14.49,0:01:16.65,Roboto Medium,,0,0,0,,One last match...
-Dialogue: 0,0:01:18.18,0:01:20.23,Roboto Medium,,0,0,0,,She hates losing more than I expected.
-```
 
-### After (Indonesian)
-
-```ass
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:00.00,0:00:03.69,Roboto Medium (Signs),,0,0,0,,{\pos(960,181.4)}Anime Mini Kyouran Reijou Nia Liston
-Dialogue: 0,0:00:00.00,0:00:03.69,Roboto Medium (Signs),,0,0,0,,{\pos(960,973.4)}Catatan Anjingku Bahkan Lebih Cepat
+; After (Indonesian)
 Dialogue: 0,0:00:05.19,0:00:07.78,Roboto Medium,,0,0,0,,Aku... Aku kalah.
-Dialogue: 0,0:00:08.21,0:00:10.19,Roboto Medium,,0,0,0,,Kalau begitu, saatnya membereskan set...
 Dialogue: 0,0:00:09.61,0:00:12.78,Roboto Medium,,0,0,0,,{\an8}Sekali lagi!\NAyo tanding sekali lagi, Nia!
-Dialogue: 0,0:00:13.71,0:00:15.15,Roboto Medium,,0,0,0,,Tapi...
-Dialogue: 0,0:00:15.15,0:00:16.69,Roboto Medium,,0,0,0,,Sejujurnya...
-Dialogue: 0,0:00:16.79,0:00:20.58,Roboto Medium,,0,0,0,,Aku berlari sambil\Nmemakai gelang pemberat.
-Dialogue: 0,0:00:21.02,0:00:22.89,Roboto Medium,,0,0,0,,Nah, sekali lagi!
-Dialogue: 0,0:00:24.31,0:00:25.79,Roboto Medium,,0,0,0,,Baiklah...
-Dialogue: 0,0:00:27.26,0:00:30.05,Roboto Medium,,0,0,0,,Aku... Aku kalah.
-Dialogue: 0,0:00:32.94,0:00:34.24,Roboto Medium,,0,0,0,,Kalau begitu, sekarang...
-Dialogue: 0,0:00:33.67,0:00:34.99,Roboto Medium,,0,0,0,,{\an8}Aku belum selesai!
-Dialogue: 0,0:00:35.21,0:00:40.11,Roboto Medium,,0,0,0,,Sepertinya akhirnya tiba saatnya menggunakan\Ngaya lari rahasia keluarga Altoire.
-Dialogue: 0,0:00:40.48,0:00:42.91,Roboto Medium,,0,0,0,,Kenapa tidak kau pakai tadi...?
-Dialogue: 0,0:00:42.91,0:00:44.69,Roboto Medium,,0,0,0,,Nah, sekali lagi!
-Dialogue: 0,0:00:49.37,0:00:51.64,Roboto Medium,,0,0,0,,Aku kalah lagi!
-Dialogue: 0,0:00:54.87,0:00:57.43,Roboto Medium,,0,0,0,,Mau aku beri keringanan?
 Dialogue: 0,0:00:58.45,0:01:01.55,Roboto Medium,,0,0,0,,Menang dengan cara seperti itu akan\Nmempermalukan keluarga Altoire.
-Dialogue: 0,0:01:02.53,0:01:05.90,Roboto Medium,,0,0,0,,Tapi... kalau kau sampai sebegitunya...
-Dialogue: 0,0:01:10.30,0:01:10.98,Roboto Medium,,0,0,0,,Nia...
-Dialogue: 0,0:01:11.65,0:01:13.85,Roboto Medium,,0,0,0,,Setelah istirahat sebentar...
-Dialogue: 0,0:01:14.49,0:01:16.65,Roboto Medium,,0,0,0,,Satu pertandingan terakhir...
-Dialogue: 0,0:01:18.18,0:01:20.23,Roboto Medium,,0,0,0,,Dia ternyata lebih tidak mau kalah dari dugaanku.
 ```
+
+---
+
+<div align="center">
+  <sub>Companion bridge for <a href="https://github.com/Pcpkomputer/aegcanvas-new">AegCanvas</a></sub>
+</div>
