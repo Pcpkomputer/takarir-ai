@@ -70,7 +70,9 @@ Prefer a one-click background tray app? **Takarir AI** is packaged as a headless
 
 ## MCP Server
 
-`mcp-server.js` exposes **27 fansubbing tools** over stdio JSON-RPC 2.0 with zero extra npm dependencies. It requires a JWT token generated from AegCanvas (`Connect MCP` modal on `/canvas`).
+`mcp-server.js` exposes **27 fansubbing tools** over standard stdio JSON-RPC 2.0 (MCP) with zero extra npm dependencies. It works with **any MCP-compatible client** — including **Antigravity (AGY)**, **Claude Code**, **Claude Desktop**, **Cursor**, **OpenAI Codex CLI**, Windsurf, Cline, and Zed. It requires a JWT token generated from AegCanvas (`Connect MCP` modal on `/canvas`).
+
+### Standard JSON (Antigravity, Claude Desktop, Cursor, Windsurf, Cline)
 
 ```json
 {
@@ -85,6 +87,27 @@ Prefer a one-click background tray app? **Takarir AI** is packaged as a headless
     }
   }
 }
+```
+
+### Claude Code
+
+```bash
+claude mcp add takarir-ai \
+  -e TAKARIR_MCP_TOKEN="<token-from-aegcanvas>" \
+  -e TAKARIR_BRIDGE_URL="http://localhost:3456" \
+  -- node /path/to/takarir-ai/mcp-server.js
+```
+
+### OpenAI Codex CLI (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.takarir-ai]
+command = "node"
+args = ["/path/to/takarir-ai/mcp-server.js"]
+
+[mcp_servers.takarir-ai.env]
+TAKARIR_MCP_TOKEN = "<token-from-aegcanvas>"
+TAKARIR_BRIDGE_URL = "http://localhost:3456"
 ```
 
 ## Architecture
