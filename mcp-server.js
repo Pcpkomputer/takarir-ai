@@ -117,6 +117,16 @@ async function emitLiveEvent(tool, args, result) {
     }
     if (tool === 'load_script' && args?.ass_path) {
       body.summary = `Loaded ${path.basename(args.ass_path)}`;
+    } else if (tool === 'load_video' && result?.video_url) {
+      body.videoPath = result.path;
+      body.videoUrl = result.video_url;
+      body.videoName = path.basename(result.path);
+      body.summary = `Loaded video ${path.basename(result.path)}`;
+    } else if (tool === 'load_keyframes' && (Array.isArray(result?.timestamps_sec) || result?.aegisub_txt)) {
+      body.keyframesSec = result.timestamps_sec;
+      body.keyframesTxt = result.aegisub_txt;
+      body.keyframesFps = result.fps;
+      body.summary = `Loaded ${result.count} keyframes`;
     } else if (tool === 'seek_video' && typeof result?.time_sec === 'number') {
       body.seekTimeSec = result.time_sec;
       if (typeof result?.line_index === 'number' && Number.isInteger(result.line_index)) {
@@ -309,11 +319,13 @@ async function fetchGoogleFontTtfUrls(fontName) {
   return urls;
 }
 
-// ---------- Tool definitions (29 tools) ----------
+// ---------- Tool definitions (32 tools) ----------
 
 const TOOLS = [
   // 1. Read & diagnose
   { name: 'load_script', description: 'Load an ASS subtitle file into the connected AegCanvas browser tab (replacing the current script) and return its summary.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' } }, required: ['ass_path'] } },
+  { name: 'load_video', description: 'Load a local video file into the connected AegCanvas browser tab (streamed over the local takarir-ai bridge with HTTP Range seeking).', inputSchema: { type: 'object', properties: { video_path: { type: 'string' } }, required: ['video_path'] } },
+  { name: 'load_keyframes', description: 'Load an Aegisub scxvid keyframes .txt file into the connected AegCanvas browser tab so keyframes show on the timeline/waveform.', inputSchema: { type: 'object', properties: { keyframes_path: { type: 'string' }, fps: { type: 'number', default: 23.976 } }, required: ['keyframes_path'] } },
   { name: 'seek_video', description: 'Seek the video player in the connected AegCanvas browser tab to a timestamp (time_sec) or to the start of a 0-indexed subtitle line (requires ass_path + line_index).', inputSchema: { type: 'object', properties: { time_sec: { type: 'number' }, ass_path: { type: 'string' }, line_index: { type: 'number' } } } },
   { name: 'get_script_overview', description: 'Return ASS script summary: line count, styles, fonts, duration, avg/max CPS.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' } }, required: ['ass_path'] } },
   { name: 'read_lines', description: 'Read a range of dialogue/comment lines (0-indexed) with timing, duration, CPS, style, actor, text, and nearby keyframes.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, start: { type: 'number', default: 0 }, end: { type: 'number', default: 40 }, keyframes_path: { type: 'string' } }, required: ['ass_path'] } },
@@ -375,6 +387,40 @@ async function callTool(name, args = {}) {
         time_sec: Number(timeSec.toFixed(3)),
         line_index: lineIndex,
         text: lineText,
+      };
+    }
+
+    case 'load_video': {
+      const resolved = path.resolve(String(args.video_path || ''));
+      if (!resolved || !fs.existsSync(resolved)) throw new Error(`Video not found: ${args.video_path}`);
+      const stat = fs.statSync(resolved);
+      if (!stat.isFile()) throw new Error(`Not a file: ${resolved}`);
+      const videoUrl = `${BRIDGE_URL}/api/mcp/media?token=${encodeURIComponent(MCP_TOKEN)}&path=${encodeURIComponent(resolved)}`;
+      return {
+        ok: true,
+        path: resolved,
+        name: path.basename(resolved),
+        size_bytes: stat.size,
+        video_url: videoUrl,
+      };
+    }
+
+    case 'load_keyframes': {
+      const resolved = path.resolve(String(args.keyframes_path || ''));
+      if (!resolved || !fs.existsSync(resolved)) throw new Error(`Keyframes file not found: ${args.keyframes_path}`);
+      const raw = fs.readFileSync(resolved, 'utf8');
+      const fpsMatch = /^fps\s+([\d.]+)/im.exec(raw);
+      const parsedHeaderFps = fpsMatch ? Number(fpsMatch[1]) : 0;
+      const fps = Number(args.fps) > 0 ? Number(args.fps) : (parsedHeaderFps > 0 ? parsedHeaderFps : 23.976);
+      const frames = raw.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^\d+$/.test(l)).map(Number);
+      const timestampsSec = frames.map((f) => Number((f / fps).toFixed(3)));
+      return {
+        ok: true,
+        path: resolved,
+        fps,
+        count: timestampsSec.length,
+        timestamps_sec: timestampsSec,
+        aegisub_txt: raw,
       };
     }
 
@@ -776,7 +822,7 @@ async function callTool(name, args = {}) {
         const ext = spawnSync(ffmpeg, ['-y', '-v', 'error', '-i', args.video_path, '-vn', '-ac', '1', '-ar', '16000', tmpMp3], { encoding: 'utf8', timeout: 120000 });
         if (ext.status !== 0) throw new Error(ext.stderr?.trim() || 'Audio extraction failed');
         const buf = fs.readFileSync(tmpMp3);
-        return await transcribeAudioBuffer(buf, { filename: 'audio.mp3', model: args.model || 'large-v3-turbo', language: args.language || 'ja' });
+        return await transcribeAudioBuffer({ buffer: buf, ext: '.mp3', model: args.model || 'large-v3-turbo', language: args.language || 'ja' });
       } finally {
         try { fs.rmSync(tmpMp3, { force: true }); } catch {}
       }

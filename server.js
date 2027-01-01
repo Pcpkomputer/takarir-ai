@@ -38,6 +38,21 @@ const {
 
 const activeCliChildren = new Set();
 const mcpClients = new Map(); // res -> { token, connectedAt }
+const allowedMcpMedia = new Map(); // token -> Set<resolvedPath>
+
+function registerAllowedMcpMedia(token, filePath) {
+  if (!token || !filePath) return;
+  const resolved = path.resolve(String(filePath));
+  if (!allowedMcpMedia.has(token)) allowedMcpMedia.set(token, new Set());
+  allowedMcpMedia.get(token).add(resolved);
+}
+
+function isAllowedMcpMedia(token, filePath) {
+  if (!token || !filePath) return false;
+  const set = allowedMcpMedia.get(token);
+  if (!set) return false;
+  return set.has(path.resolve(String(filePath)));
+}
 
 function getActiveMcpTabs(token) {
   let count = 0;
@@ -759,6 +774,9 @@ const server = http.createServer((req, res) => {
           sendJson(res, 401, { ok: false, error: 'Missing x-mcp-token header.' });
           return;
         }
+        if (typeof body?.videoPath === 'string' && body.videoPath.trim()) {
+          registerAllowedMcpMedia(token, body.videoPath);
+        }
         const payload = JSON.stringify({
           type: 'mcp-event',
           tool: body?.tool || '',
@@ -767,6 +785,11 @@ const server = http.createServer((req, res) => {
           edits: Array.isArray(body?.edits) ? body.edits : undefined,
           op: body?.op && typeof body.op === 'object' ? body.op : undefined,
           assContent: body?.assContent || undefined,
+          videoUrl: typeof body?.videoUrl === 'string' && body.videoUrl.trim() ? body.videoUrl : undefined,
+          videoName: typeof body?.videoName === 'string' && body.videoName.trim() ? body.videoName : undefined,
+          keyframesSec: Array.isArray(body?.keyframesSec) ? body.keyframesSec : undefined,
+          keyframesTxt: typeof body?.keyframesTxt === 'string' ? body.keyframesTxt : undefined,
+          keyframesFps: typeof body?.keyframesFps === 'number' && Number.isFinite(body.keyframesFps) ? body.keyframesFps : undefined,
           seekTimeSec: typeof body?.seekTimeSec === 'number' && Number.isFinite(body.seekTimeSec) ? body.seekTimeSec : undefined,
           selectLineIndex: typeof body?.selectLineIndex === 'number' && Number.isInteger(body.selectLineIndex) ? body.selectLineIndex : undefined,
           ts: Date.now(),
@@ -781,6 +804,67 @@ const server = http.createServer((req, res) => {
         sendJson(res, 200, { ok: true, delivered });
       })
       .catch((err) => sendJson(res, 500, { ok: false, error: err.message || 'MCP event broadcast failed.' }));
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/mcp/media') {
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const token = String(reqUrl.searchParams.get('token') || '').trim();
+    const rawPath = String(reqUrl.searchParams.get('path') || '').trim();
+    if (!token || getActiveMcpTabs(token) <= 0) {
+      sendJson(res, 401, { ok: false, error: 'Active MCP session required.' });
+      return;
+    }
+    const resolved = path.resolve(rawPath);
+    if (!isAllowedMcpMedia(token, resolved) || !fs.existsSync(resolved)) {
+      sendJson(res, 403, { ok: false, error: 'Media file not authorized or not found.' });
+      return;
+    }
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      sendJson(res, 400, { ok: false, error: 'Not a file.' });
+      return;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    const mimeMap = {
+      '.mp4': 'video/mp4',
+      '.m4v': 'video/mp4',
+      '.webm': 'video/webm',
+      '.mkv': 'video/x-matroska',
+      '.mov': 'video/quicktime',
+      '.avi': 'video/x-msvideo',
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav',
+      '.flac': 'audio/flac',
+    };
+    const contentType = mimeMap[ext] || 'application/octet-stream';
+    const total = stat.size;
+    const range = req.headers.range;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', contentType);
+    if (range) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+      if (!m) {
+        res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+      const start = m[1] ? parseInt(m[1], 10) : 0;
+      const end = m[2] ? Math.min(parseInt(m[2], 10), total - 1) : total - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+        res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Content-Length': end - start + 1,
+      });
+      fs.createReadStream(resolved, { start, end }).pipe(res);
+    } else {
+      res.writeHead(200, { 'Content-Length': total });
+      fs.createReadStream(resolved).pipe(res);
+    }
     return;
   }
 
