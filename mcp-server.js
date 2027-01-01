@@ -853,7 +853,7 @@ async function callTool(name, args = {}) {
       const result = await translateAll(items, {
         provider: args.provider,
         targetLang: args.target_lang || 'Indonesian',
-        context: ctx ? `${ctx.title}: ${ctx.synopsis}\nGlossary: ${ctx.autoGlossary || ''}` : '',
+        context: ctx ? `${ctx.richContext || `${ctx.title}: ${ctx.synopsis}`}\nGlossary:\n${ctx.autoGlossary || ''}` : '',
       });
       return result;
     }

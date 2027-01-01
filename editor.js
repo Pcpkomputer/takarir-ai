@@ -36,10 +36,59 @@ function stripHtmlTags(str) {
     .trim();
 }
 
+function stripSpoilerMarkup(str) {
+  return String(str || '')
+    .replace(/~![\s\S]*?!~/g, '') // Strip AniList spoiler blocks
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+}
+
+function formatRichAnimeContext({
+  title,
+  englishTitle,
+  nativeTitle,
+  format,
+  season,
+  seasonYear,
+  episodes,
+  studios = [],
+  genres = [],
+  tags = [],
+  synopsis = '',
+  characters = [],
+}) {
+  const lines = [];
+  const altTitles = [englishTitle, nativeTitle].filter((t) => t && t !== title);
+  lines.push(`Title: ${title}${altTitles.length ? ` (${altTitles.join(' / ')})` : ''}`);
+
+  const metaParts = [];
+  if (format) metaParts.push(format);
+  if (season || seasonYear) metaParts.push([season, seasonYear].filter(Boolean).join(' '));
+  if (episodes) metaParts.push(`${episodes} ep`);
+  if (studios.length) metaParts.push(`Studio: ${studios.join(', ')}`);
+  if (metaParts.length) lines.push(`Info: ${metaParts.join(' · ')}`);
+
+  if (genres.length) lines.push(`Genres: ${genres.join(', ')}`);
+  if (tags.length) lines.push(`Tags: ${tags.join(', ')}`);
+  if (synopsis) lines.push(`\nSynopsis:\n${synopsis}`);
+
+  if (characters.length) {
+    lines.push('\nCharacters:');
+    for (const c of characters.slice(0, 20)) {
+      const meta = [c.role, c.gender, c.age ? `age ${c.age}` : ''].filter(Boolean).join(' · ');
+      const header = `${c.name}${c.native ? ` (${c.native})` : ''}${meta ? ` [${meta}]` : ''}`;
+      lines.push(c.description ? `- ${header}: ${c.description}` : `- ${header}`);
+    }
+  }
+  return lines.join('\n').trim();
+}
+
 /**
- * Fetch anime synopsis + character names (Romaji/English + Japanese native)
- * using AniList GraphQL (primary) with Jikan/MyAnimeList fallback.
- * Both APIs are free and require no API key.
+ * Fetch rich anime context (full synopsis, genres, tags, studio/format metadata,
+ * and character names + role/gender/age/descriptions) using AniList GraphQL
+ * (primary) with Jikan/MyAnimeList fallback. Both APIs are free and need no key.
  */
 async function fetchAnimeContext(query) {
   const cleanQuery = String(query || '').trim();
@@ -62,10 +111,23 @@ async function fetchAnimeContext(query) {
       query ($search: String) {
         Media(search: $search, type: ANIME, sort: SEARCH_MATCH) {
           title { romaji english native }
+          format
+          season
+          seasonYear
+          episodes
+          genres
+          tags { name isMediaSpoiler isGeneralSpoiler rank }
+          studios(isMain: true) { nodes { name } }
           description(asHtml: false)
           characters(perPage: 25, sort: [ROLE, FAVOURITES_DESC]) {
-            nodes {
-              name { full native }
+            edges {
+              role
+              node {
+                name { full native alternative }
+                gender
+                age
+                description(asHtml: false)
+              }
             }
           }
         }
@@ -87,22 +149,70 @@ async function fetchAnimeContext(query) {
     const json = await res.json();
     const media = json?.data?.Media;
     if (media) {
-      const characters = (media.characters?.nodes || [])
-        .map((n) => ({
-          name: String(n?.name?.full || '').trim(),
-          native: String(n?.name?.native || '').trim(),
-        }))
+      const characters = (media.characters?.edges || [])
+        .map((edge) => {
+          const n = edge?.node || {};
+          const rawDesc = stripHtmlTags(stripSpoilerMarkup(n.description || ''));
+          return {
+            name: String(n?.name?.full || '').trim(),
+            native: String(n?.name?.native || '').trim(),
+            role: String(edge?.role || '').trim(),
+            gender: String(n?.gender || '').trim(),
+            age: String(n?.age || '').trim(),
+            alternatives: Array.isArray(n?.name?.alternative)
+              ? n.name.alternative.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 3)
+              : [],
+            description: rawDesc.length > 260 ? `${rawDesc.slice(0, 257)}...` : rawDesc,
+          };
+        })
         .filter((c) => c.name);
 
-      const synopsis = stripHtmlTags(media.description || '').slice(0, 900);
+      const synopsis = stripHtmlTags(stripSpoilerMarkup(media.description || '')).slice(0, 2500);
       const title = media.title?.romaji || media.title?.english || cleanQuery;
+      const englishTitle = media.title?.english || '';
+      const nativeTitle = media.title?.native || '';
+      const genres = Array.isArray(media.genres) ? media.genres.filter(Boolean) : [];
+      const tags = (Array.isArray(media.tags) ? media.tags : [])
+        .filter((t) => t?.name && !t.isMediaSpoiler && !t.isGeneralSpoiler)
+        .slice(0, 15)
+        .map((t) => String(t.name).trim());
+      const studios = (media.studios?.nodes || [])
+        .map((s) => String(s?.name || '').trim())
+        .filter(Boolean);
+      const format = media.format ? String(media.format) : '';
+      const season = media.season ? String(media.season) : '';
+      const seasonYear = media.seasonYear ? Number(media.seasonYear) : null;
+      const episodes = media.episodes ? Number(media.episodes) : null;
+      const richContext = formatRichAnimeContext({
+        title,
+        englishTitle,
+        nativeTitle,
+        format,
+        season,
+        seasonYear,
+        episodes,
+        studios,
+        genres,
+        tags,
+        synopsis,
+        characters,
+      });
+
       result = {
         ok: true,
         source: 'anilist',
         title,
-        englishTitle: media.title?.english || '',
-        nativeTitle: media.title?.native || '',
+        englishTitle,
+        nativeTitle,
+        format,
+        season,
+        seasonYear,
+        episodes,
+        studios,
+        genres,
+        tags,
         synopsis,
+        richContext,
         characters,
         autoGlossary: formatAutoGlossary({ title, synopsis, characters }),
       };
@@ -141,7 +251,15 @@ async function fetchAnimeContext(query) {
           // Jikan returns "Last, First" — flip for natural reading
           const parts = rawName.split(',').map((s) => s.trim());
           const full = parts.length === 2 ? `${parts[1]} ${parts[0]}` : rawName;
-          return { name: full, native: '' };
+          return {
+            name: full,
+            native: '',
+            role: String(entry?.role || '').trim(),
+            gender: '',
+            age: '',
+            alternatives: [],
+            description: '',
+          };
         }).filter((c) => c.name);
       }
     } catch {
@@ -149,14 +267,49 @@ async function fetchAnimeContext(query) {
     }
 
     const title = anime.title || cleanQuery;
-    const synopsis = stripHtmlTags(anime.synopsis || '').slice(0, 900);
+    const englishTitle = anime.title_english || '';
+    const nativeTitle = anime.title_japanese || '';
+    const synopsis = stripHtmlTags(anime.synopsis || '').slice(0, 2500);
+    const genres = (anime.genres || []).map((g) => String(g?.name || '').trim()).filter(Boolean);
+    const tags = [...(anime.themes || []), ...(anime.demographics || [])]
+      .map((t) => String(t?.name || '').trim())
+      .filter(Boolean)
+      .slice(0, 15);
+    const studios = (anime.studios || []).map((s) => String(s?.name || '').trim()).filter(Boolean);
+    const format = anime.type ? String(anime.type) : '';
+    const season = anime.season ? String(anime.season).toUpperCase() : '';
+    const seasonYear = anime.year ? Number(anime.year) : null;
+    const episodes = anime.episodes ? Number(anime.episodes) : null;
+    const richContext = formatRichAnimeContext({
+      title,
+      englishTitle,
+      nativeTitle,
+      format,
+      season,
+      seasonYear,
+      episodes,
+      studios,
+      genres,
+      tags,
+      synopsis,
+      characters,
+    });
+
     result = {
       ok: true,
       source: 'jikan',
       title,
-      englishTitle: anime.title_english || '',
-      nativeTitle: anime.title_japanese || '',
+      englishTitle,
+      nativeTitle,
+      format,
+      season,
+      seasonYear,
+      episodes,
+      studios,
+      genres,
+      tags,
       synopsis,
+      richContext,
       characters,
       autoGlossary: formatAutoGlossary({ title, synopsis, characters }),
     };
@@ -280,6 +433,7 @@ function buildEditorPrompt(batch, {
   prevContext,
   lookahead,
   hasAudio,
+  generateVariants,
 }) {
   const rules = [
     'Kamu adalah Editor & QC (Quality Check) profesional khusus subtitle anime **Bahasa Indonesia**.',
@@ -316,10 +470,31 @@ function buildEditorPrompt(batch, {
     '  - Baris lanjutan diawali `... ` lalu huruf kecil (kecuali awal kalimat baru atau nama diri).',
     '- Jika `source` Jepang ada dan tampak seperti **salah dengar Whisper** (mis. nama karakter meleset seperti `ステラー` -> `Slur` atau `殺伝` -> `JAA` sesuai konteks anime), perbaiki namanya bila yakin dari konteks anime, ATAU beri `"flag": true` + alasan singkat di `"reason"` jika ambigu — JANGAN mengarang fakta baru yang tidak ada di `source`.',
     '- **JANGAN** menambahkan kembali `{source}` ke dalam field `text` (sistem akan memasang ulang secara otomatis).',
-    '- Jika sebuah baris sudah sempurna, kembalikan `text` apa adanya dengan `"reason": ""` dan `"flag": false`.',
-    '',
-    'FORMAT OUTPUT WAJIB: Kembalikan **HANYA JSON array valid** tanpa teks tambahan atau markdown fence di luar JSON:',
-    '[{"id": 1, "text": "...", "reason": "EYD V: kaukatakan", "flag": false}]',
+    generateVariants
+      ? [
+          '',
+          'MODE VARIASI QC (BERPIKIR MENDALAM — FOKUS NATURAL & KASUAL):',
+          '- **LANGKAH 1 — QC & EYD V tetap wajib** untuk SEMUA baris (termasuk elipsis ` ...` / ` ....`, `kau-`/`ku-`, `di-`/`ke-`, `pun`, kata baku, spasi, dan salah dengar Whisper).',
+          '- **LANGKAH 2 — Kapan memberi `options`:**',
+          '  - **JIKA** baris hanya butuh perbaikan teknis/EYD (mis. hanya elipsis, tanda baca, `di-`/`ke-`, spasi, typo, nama diri, atau seruan 1–2 kata seperti `Ya!`, `Apa?`, `Jinsuke.`) → **JANGAN** isi `options` (kembalikan `"options": []`).',
+          '  - **JIKA** baris memiliki ruang untuk variasi diksi, sinonim, idiom, atau nuansa nada bicara → **berpikirlah keras** seperti editor/QC senior fansub dan berikan **5–6 opsi** yang **benar-benar berbeda** (diksi/sinonim/idiom/struktur kalimat berbeda, BUKAN sekadar beda koma/titik), terutama memperdalam variasi **Natural** dan **Santai/Kasual**:',
+          '    - **A (`Natural`)**: Paling luwes, seimbang, akurat, dan patuh EYD V (nilai ini juga dipakai sebagai `text` utama).',
+          '    - **B (`Natural 2`)**: Alternatif natural lain dengan **sinonim / susunan kalimat berbeda** dari A (tetap halus dan setia pada makna asli).',
+          '    - **C (`Natural 3`)**: Alternatif natural ketiga dengan **pilihan diksi / gaya kalimat berbeda** dari A maupun B.',
+          '    - **D (`Santai`)**: Kasual, hidup, terasa seperti dialog anime asli sehari-hari.',
+          '    - **E (`Santai 2`)**: Lebih ekspresif, *punchy*, atau idiomatis (nuansa emosi/sikap karakter lebih terasa, tetap masuk akal sesuai konteks).',
+          '    - **F (`Ringkas` atau `Sastra`)**: Pilih yang paling berguna — versi lebih padat (CPS rendah) **atau** lebih dramatis/puitis/baku bila cocok dengan adegan.',
+          '',
+          'FORMAT OUTPUT WAJIB: Kembalikan **HANYA JSON array valid** tanpa teks tambahan atau markdown fence di luar JSON:',
+          '[{"id": 1, "text": "Opsi A...", "reason": "alasan QC/diksi singkat", "flag": false, "options": [{"label": "A", "style": "Natural", "text": "..."}, {"label": "B", "style": "Natural 2", "text": "..."}, {"label": "C", "style": "Natural 3", "text": "..."}, {"label": "D", "style": "Santai", "text": "..."}, {"label": "E", "style": "Santai 2", "text": "..."}, {"label": "F", "style": "Ringkas", "text": "..."}]}]',
+          'Untuk baris yang hanya perbaikan EYD/elipsis/tanda baca (tanpa variasi nada/diksi): `{"id": 2, "text": "...", "reason": "EYD V: elipsis ....", "flag": false, "options": []}`',
+        ].join('\n')
+      : [
+          '- Jika sebuah baris sudah sempurna, kembalikan `text` apa adanya dengan `"reason": ""` dan `"flag": false`.',
+          '',
+          'FORMAT OUTPUT WAJIB: Kembalikan **HANYA JSON array valid** tanpa teks tambahan atau markdown fence di luar JSON:',
+          '[{"id": 1, "text": "...", "reason": "EYD V: kaukatakan", "flag": false}]',
+        ].join('\n'),
   ];
 
   const sections = [rules.filter((x) => x !== undefined).join('\n')];
@@ -378,11 +553,22 @@ function normalizeEdits(parsed, batch) {
         flag: false,
       };
     }
+    const rawOptions = Array.isArray(edited.options) ? edited.options : [];
+    const options = rawOptions
+      .filter((o) => o && typeof o === 'object' && typeof o.text === 'string' && o.text.trim())
+      .slice(0, 6)
+      .map((o, idx) => ({
+        label: String(o.label || ['A', 'B', 'C', 'D', 'E', 'F'][idx] || String.fromCharCode(65 + idx)).trim().slice(0, 2),
+        style: String(o.style || '').trim().slice(0, 18),
+        text: o.text.replace(/\s*\{[^\\{}][^}]*\}\s*$/, '').trim(),
+      }))
+      .filter((o) => o.text.length > 0);
     return {
       id: orig.id,
       text: edited.text,
       reason: String(edited.reason || '').trim(),
       flag: Boolean(edited.flag),
+      options,
     };
   });
 }
@@ -401,6 +587,7 @@ async function editLines(rawLines, options = {}) {
     model = DEFAULT_AGY_MODEL,
     stylePreset = 'natural-anime',
     strictEyd = true,
+    generateVariants = false,
     animeTitle = '',
     animeContext = '',
     glossary = '',
@@ -475,6 +662,7 @@ async function editLines(rawLines, options = {}) {
     const prompt = buildEditorPrompt(batch, {
       stylePreset,
       strictEyd,
+      generateVariants,
       animeTitle,
       animeContext,
       glossary,
@@ -511,6 +699,14 @@ async function editLines(rawLines, options = {}) {
       // Strip accidental {source} duplicate if the LLM ignored the rule
       const cleanedVisible = ed.text.replace(/\s*\{[^\\{}][^}]*\}\s*$/, '').trim() || item.visible;
       const finalText = reattachAssTagsAndComments(cleanedVisible, item);
+      const finalOptions = Array.isArray(ed.options) && ed.options.length > 0
+        ? ed.options.map((o) => ({
+            label: o.label,
+            style: o.style,
+            text: reattachAssTagsAndComments(o.text, item),
+            visibleText: o.text,
+          }))
+        : [];
       allEdits.push({
         id: item.id,
         original: item.original,
@@ -521,6 +717,7 @@ async function editLines(rawLines, options = {}) {
         changed: finalText !== item.original,
         reason: ed.reason,
         flag: ed.flag,
+        ...(finalOptions.length > 0 ? { options: finalOptions } : {}),
       });
     }
 
