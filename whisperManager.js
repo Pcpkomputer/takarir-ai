@@ -748,7 +748,7 @@ function runCommand(bin, args, timeoutMs = 15 * 60 * 1000, hooks = {}) {
  * Transcribe an audio Buffer locally with whisper.cpp, returning Groq-compatible JSON:
  * { text, segments: [{ start, end, text }] }
  */
-async function transcribeAudioBuffer({ buffer, ext = '.mp3', model = 'large-v3-turbo', language = '', prompt = '' }) {
+async function transcribeAudioBuffer({ buffer, ext = '.mp3', model = 'large-v3-turbo', language = '', prompt = '', vad = false }) {
   const def = getModelDef(model);
   if (!def) {
     throw new Error(`Unknown Whisper model: ${model}`);
@@ -840,6 +840,17 @@ async function transcribeAudioBuffer({ buffer, ext = '.mp3', model = 'large-v3-t
       '--entropy-thold', '2.4',
       '--logprob-thold', '-1.0',
     ];
+    const useVad = Boolean(vad) && fs.existsSync(VAD_MODEL_PATH);
+    if (useVad) {
+      whisperArgs.push(
+        '--vad',
+        '--vad-model', VAD_MODEL_PATH,
+        '-vt', '0.45',
+        '-vspd', '200',
+        '-vsd', '150',
+        '-vp', '80',
+      );
+    }
     const cleanLang = String(language || '').trim().toLowerCase();
     if (cleanLang && cleanLang !== 'auto') {
       whisperArgs.push('-l', cleanLang);
@@ -879,11 +890,17 @@ async function transcribeAudioBuffer({ buffer, ext = '.mp3', model = 'large-v3-t
             endMs = lastTo;
           }
         }
+        const words = speechTokens.map((tk) => ({
+          start: Math.round(Number(tk?.offsets?.from ?? startMs)) / 1000,
+          end: Math.round(Number(tk?.offsets?.to ?? tk?.offsets?.from ?? endMs)) / 1000,
+          text: String(tk?.text || '').trim(),
+        })).filter((w) => w.text.length > 0);
         const text = String(item?.text || '').trim();
         return {
           start: Math.round(startMs) / 1000,
           end: Math.round(Math.max(startMs, endMs)) / 1000,
           text,
+          ...(words.length > 0 ? { words } : {}),
         };
       })
       .filter((s) => s.text.length > 0);
@@ -891,6 +908,7 @@ async function transcribeAudioBuffer({ buffer, ext = '.mp3', model = 'large-v3-t
     return {
       text: segments.map((s) => s.text).join(' '),
       segments,
+      vad_used: useVad,
       model: def.id,
       engine: 'whisper.cpp',
     };

@@ -329,7 +329,7 @@ const TOOLS = [
   { name: 'seek_video', description: 'Seek the video player in the connected AegCanvas browser tab to a timestamp (time_sec) or to the start of a 0-indexed subtitle line (requires ass_path + line_index).', inputSchema: { type: 'object', properties: { time_sec: { type: 'number' }, ass_path: { type: 'string' }, line_index: { type: 'number' } } } },
   { name: 'get_script_overview', description: 'Return ASS script summary: line count, styles, fonts, duration, avg/max CPS.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' } }, required: ['ass_path'] } },
   { name: 'read_lines', description: 'Read a range of dialogue/comment lines (0-indexed) with timing, duration, CPS, style, actor, text, and nearby keyframes.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, start: { type: 'number', default: 0 }, end: { type: 'number', default: 40 }, keyframes_path: { type: 'string' } }, required: ['ass_path'] } },
-  { name: 'find_issues', description: 'Scan ASS script for high CPS, too-short/too-long lines, overlaps, awkward breaks, and near-keyframe misses.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, keyframes_path: { type: 'string' }, max_cps: { type: 'number', default: 20 } }, required: ['ass_path'] } },
+  { name: 'find_issues', description: 'Scan ASS script for high CPS, stretched low-CPS lines, too-short/too-long lines, overlaps, awkward breaks, and near-keyframe misses.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, keyframes_path: { type: 'string' }, max_cps: { type: 'number', default: 20 }, min_cps: { type: 'number', default: 5 } }, required: ['ass_path'] } },
   // 2. Iterative editing
   { name: 'update_lines', description: 'Surgically update text, start, end, style, actor, effect, or layer on specific 0-indexed line numbers (auto-backup).', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, edits: { type: 'array', items: { type: 'object', properties: { index: { type: 'number' }, text: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, style: { type: 'string' }, actor: { type: 'string' }, effect: { type: 'string' }, layer: { type: 'string' } }, required: ['index'] } } }, required: ['ass_path', 'edits'] } },
   { name: 'split_line', description: 'Split a single line into two timed lines.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, line_index: { type: 'number' }, split_at_sec: { type: 'number' }, text_a: { type: 'string' }, text_b: { type: 'string' } }, required: ['ass_path', 'line_index', 'text_a', 'text_b'] } },
@@ -341,8 +341,8 @@ const TOOLS = [
   { name: 'generate_keyframes', description: 'Generate exact scxvid scene-change keyframe timestamps (ms) for a video.', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, output_path: { type: 'string' } }, required: ['video_path'] } },
   { name: 'snap_timing', description: 'Apply TPP timing rules: lead-in/out, gap closing, and exact -10ms end-keyframe snap.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, keyframes_path: { type: 'string' }, lead_in_ms: { type: 'number', default: 50 }, lead_out_ms: { type: 'number', default: 100 }, max_gap_ms: { type: 'number', default: 250 }, snap_window_ms: { type: 'number', default: 250 } }, required: ['ass_path', 'keyframes_path'] } },
   { name: 'extract_audio_clip', description: 'Slice a short audio clip (.mp3) from video between start and end seconds for ambiguous line inspection.', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, start_sec: { type: 'number' }, end_sec: { type: 'number' }, pad_ms: { type: 'number', default: 300 }, output_path: { type: 'string' } }, required: ['video_path', 'start_sec', 'end_sec'] } },
-  { name: 'export_waveform_data', description: 'Export compact waveform timing data (speech/silence intervals in ms + optional RMS amplitude envelope) from a video/audio file so AI agents can combine waveform edges with scxvid keyframes and .ass timing.', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, start_sec: { type: 'number' }, end_sec: { type: 'number' }, noise_db: { type: 'number', default: -35 }, min_silence_ms: { type: 'number', default: 180 }, bucket_ms: { type: 'number', default: 50 }, include_envelope: { type: 'boolean', default: true }, output_path: { type: 'string' } }, required: ['video_path'] } },
-  { name: 'transcribe_video', description: 'Transcribe video audio using Whisper / WhisperX via takarir-ai.', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, model: { type: 'string', default: 'large-v3-turbo' }, language: { type: 'string', default: 'ja' } }, required: ['video_path'] } },
+  { name: 'export_waveform_data', description: 'Export compact waveform timing data (speech/silence intervals in ms + optional RMS amplitude envelope) from a video/audio file so AI agents can combine waveform edges with scxvid keyframes and .ass timing. Set vocal_band=true on noisy anime PVs/BGM to isolate 200Hz-3.4kHz speech.', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, start_sec: { type: 'number' }, end_sec: { type: 'number' }, noise_db: { type: 'number', default: -35 }, min_silence_ms: { type: 'number', default: 180 }, bucket_ms: { type: 'number', default: 50 }, include_envelope: { type: 'boolean', default: true }, vocal_band: { type: 'boolean', default: false }, output_path: { type: 'string' } }, required: ['video_path'] } },
+  { name: 'transcribe_video', description: 'Transcribe video audio using Whisper / WhisperX via takarir-ai. Automatically enables Silero VAD when ggml-silero-v5.1.2.bin is present and returns token/word timestamps for accurate timing. Supports large-v3-turbo, large-v3, medium, small, and anime-whisper-aligned (if WhisperX Python venv is installed).', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, model: { type: 'string', default: 'large-v3-turbo' }, language: { type: 'string', default: 'ja' }, vad: { type: 'boolean', default: true } }, required: ['video_path'] } },
   // 4. AI translation & context
   { name: 'get_anime_context', description: 'Fetch anime synopsis, characters, and auto glossary from AniList/Jikan.', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] } },
   { name: 'translate_lines', description: 'Batch translate ASS dialogue lines using takarir-ai translator.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, provider: { type: 'string' }, target_lang: { type: 'string', default: 'Indonesian' }, anime_title: { type: 'string' } }, required: ['ass_path'] } },
@@ -473,6 +473,7 @@ async function callTool(name, args = {}) {
     case 'find_issues': {
       const doc = loadAssDoc(args.ass_path);
       const maxCps = Number(args.max_cps) || 20;
+      const minCps = args.min_cps !== undefined ? Number(args.min_cps) : 5;
       const kfs = loadKeyframesMs(args.keyframes_path);
       const issues = [];
       const active = doc.events.filter((e) => !e._isComment);
@@ -481,6 +482,9 @@ async function callTool(name, args = {}) {
         const dur = e._endSec - e._startSec;
         const cps = calcCps(e.Text, e._startSec, e._endSec);
         if (cps > maxCps) issues.push({ index: e._eventIdx, type: 'high_cps', value: cps, text: stripAssTags(e.Text).slice(0, 60) });
+        if (minCps > 0 && dur > 2.5 && cps > 0 && cps < minCps) {
+          issues.push({ index: e._eventIdx, type: 'stretched_low_cps', value: cps, duration_sec: Number(dur.toFixed(2)), text: stripAssTags(e.Text).slice(0, 60) });
+        }
         if (dur < 0.7) issues.push({ index: e._eventIdx, type: 'too_short', duration_sec: Number(dur.toFixed(2)) });
         if (dur > 7.5) issues.push({ index: e._eventIdx, type: 'too_long', duration_sec: Number(dur.toFixed(2)) });
         if (i + 1 < active.length && e.Layer === active[i + 1].Layer && e._endSec > active[i + 1]._startSec + 0.01) {
@@ -688,6 +692,8 @@ async function callTool(name, args = {}) {
       const rangeStartSec = hasRange ? Math.max(0, Number(args.start_sec)) : 0;
       const rangeEndSec = hasRange ? Number(args.end_sec) : null;
       const rangeStartMs = Math.round(rangeStartSec * 1000);
+      const vocalBand = Boolean(args.vocal_band);
+      const vocalFilter = vocalBand ? 'highpass=f=200,lowpass=f=3400,' : '';
 
       // 1. Speech / silence detection via ffmpeg silencedetect
       const sdArgs = ['-hide_banner', '-nostats'];
@@ -695,7 +701,7 @@ async function callTool(name, args = {}) {
       sdArgs.push(
         '-i', videoPath,
         '-vn', '-ac', '1', '-ar', '16000',
-        '-af', `silencedetect=noise=${noiseDb}dB:d=${(minSilenceMs / 1000).toFixed(3)}`,
+        '-af', `${vocalFilter}silencedetect=noise=${noiseDb}dB:d=${(minSilenceMs / 1000).toFixed(3)}`,
         '-f', 'null', '-'
       );
       const sdRes = spawnSync(ffmpeg, sdArgs, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120000 });
@@ -751,7 +757,9 @@ async function callTool(name, args = {}) {
         const sampleRate = 8000;
         const pcmArgs = ['-v', 'error'];
         if (hasRange) pcmArgs.push('-ss', String(rangeStartSec), '-to', String(rangeEndSec));
-        pcmArgs.push('-i', videoPath, '-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 's16le', 'pipe:1');
+        pcmArgs.push('-i', videoPath, '-vn', '-ac', '1', '-ar', String(sampleRate));
+        if (vocalBand) pcmArgs.push('-af', 'highpass=f=200,lowpass=f=3400');
+        pcmArgs.push('-f', 's16le', 'pipe:1');
         const pcmRes = spawnSync(ffmpeg, pcmArgs, { maxBuffer: 64 * 1024 * 1024, timeout: 120000 });
         if (pcmRes.status === 0 && pcmRes.stdout && pcmRes.stdout.length >= 2) {
           const buf = pcmRes.stdout;
@@ -822,7 +830,13 @@ async function callTool(name, args = {}) {
         const ext = spawnSync(ffmpeg, ['-y', '-v', 'error', '-i', args.video_path, '-vn', '-ac', '1', '-ar', '16000', tmpMp3], { encoding: 'utf8', timeout: 120000 });
         if (ext.status !== 0) throw new Error(ext.stderr?.trim() || 'Audio extraction failed');
         const buf = fs.readFileSync(tmpMp3);
-        return await transcribeAudioBuffer({ buffer: buf, ext: '.mp3', model: args.model || 'large-v3-turbo', language: args.language || 'ja' });
+        return await transcribeAudioBuffer({
+          buffer: buf,
+          ext: '.mp3',
+          model: args.model || 'large-v3-turbo',
+          language: args.language || 'ja',
+          vad: args.vad !== false,
+        });
       } finally {
         try { fs.rmSync(tmpMp3, { force: true }); } catch {}
       }
