@@ -329,6 +329,7 @@ const TOOLS = [
   { name: 'generate_keyframes', description: 'Generate exact scxvid scene-change keyframe timestamps (ms) for a video.', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, output_path: { type: 'string' } }, required: ['video_path'] } },
   { name: 'snap_timing', description: 'Apply TPP timing rules: lead-in/out, gap closing, and exact -10ms end-keyframe snap.', inputSchema: { type: 'object', properties: { ass_path: { type: 'string' }, keyframes_path: { type: 'string' }, lead_in_ms: { type: 'number', default: 50 }, lead_out_ms: { type: 'number', default: 100 }, max_gap_ms: { type: 'number', default: 250 }, snap_window_ms: { type: 'number', default: 250 } }, required: ['ass_path', 'keyframes_path'] } },
   { name: 'extract_audio_clip', description: 'Slice a short audio clip (.mp3) from video between start and end seconds for ambiguous line inspection.', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, start_sec: { type: 'number' }, end_sec: { type: 'number' }, pad_ms: { type: 'number', default: 300 }, output_path: { type: 'string' } }, required: ['video_path', 'start_sec', 'end_sec'] } },
+  { name: 'export_waveform_data', description: 'Export compact waveform timing data (speech/silence intervals in ms + optional RMS amplitude envelope) from a video/audio file so AI agents can combine waveform edges with scxvid keyframes and .ass timing.', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, start_sec: { type: 'number' }, end_sec: { type: 'number' }, noise_db: { type: 'number', default: -35 }, min_silence_ms: { type: 'number', default: 180 }, bucket_ms: { type: 'number', default: 50 }, include_envelope: { type: 'boolean', default: true }, output_path: { type: 'string' } }, required: ['video_path'] } },
   { name: 'transcribe_video', description: 'Transcribe video audio using Whisper / WhisperX via takarir-ai.', inputSchema: { type: 'object', properties: { video_path: { type: 'string' }, model: { type: 'string', default: 'large-v3-turbo' }, language: { type: 'string', default: 'ja' } }, required: ['video_path'] } },
   // 4. AI translation & context
   { name: 'get_anime_context', description: 'Fetch anime synopsis, characters, and auto glossary from AniList/Jikan.', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] } },
@@ -625,6 +626,146 @@ async function callTool(name, args = {}) {
       const r = spawnSync(ffmpeg, ['-y', '-v', 'error', '-ss', String(start), '-to', String(end), '-i', args.video_path, '-vn', '-ac', '1', '-ar', '16000', out], { encoding: 'utf8', timeout: 30000 });
       if (r.status !== 0) throw new Error(r.stderr?.trim() || 'Audio clip extraction failed');
       return { ok: true, output_path: out, start_sec: Number(start.toFixed(3)), end_sec: Number(end.toFixed(3)) };
+    }
+
+    case 'export_waveform_data': {
+      const ffmpeg = findFfmpeg();
+      if (!ffmpeg) throw new Error('ffmpeg not found');
+      const videoPath = path.resolve(args.video_path);
+      if (!fs.existsSync(videoPath)) throw new Error(`File not found: ${videoPath}`);
+
+      const noiseDb = Number.isFinite(Number(args.noise_db)) ? Number(args.noise_db) : -35;
+      const minSilenceMs = Math.max(40, Number(args.min_silence_ms) || 180);
+      const bucketMs = Math.max(10, Math.min(500, Number(args.bucket_ms) || 50));
+      const includeEnvelope = args.include_envelope !== false;
+      const hasRange = Number.isFinite(Number(args.start_sec)) && Number.isFinite(Number(args.end_sec)) && Number(args.end_sec) > Number(args.start_sec);
+      const rangeStartSec = hasRange ? Math.max(0, Number(args.start_sec)) : 0;
+      const rangeEndSec = hasRange ? Number(args.end_sec) : null;
+      const rangeStartMs = Math.round(rangeStartSec * 1000);
+
+      // 1. Speech / silence detection via ffmpeg silencedetect
+      const sdArgs = ['-hide_banner', '-nostats'];
+      if (hasRange) sdArgs.push('-ss', String(rangeStartSec), '-to', String(rangeEndSec));
+      sdArgs.push(
+        '-i', videoPath,
+        '-vn', '-ac', '1', '-ar', '16000',
+        '-af', `silencedetect=noise=${noiseDb}dB:d=${(minSilenceMs / 1000).toFixed(3)}`,
+        '-f', 'null', '-'
+      );
+      const sdRes = spawnSync(ffmpeg, sdArgs, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120000 });
+      const sdLog = `${sdRes.stderr || ''}\n${sdRes.stdout || ''}`;
+
+      const silences = [];
+      let pendingStartMs = null;
+      for (const line of sdLog.split(/\r?\n/)) {
+        const ms = line.match(/silence_start:\s*([\d.]+)/);
+        if (ms) {
+          pendingStartMs = rangeStartMs + Math.round(parseFloat(ms[1]) * 1000);
+          continue;
+        }
+        const me = line.match(/silence_end:\s*([\d.]+)/);
+        if (me) {
+          const endMs = rangeStartMs + Math.round(parseFloat(me[1]) * 1000);
+          const startMs = pendingStartMs !== null ? pendingStartMs : rangeStartMs;
+          if (endMs > startMs) {
+            silences.push({ start_ms: startMs, end_ms: endMs, duration_ms: endMs - startMs });
+          }
+          pendingStartMs = null;
+        }
+      }
+
+      // Derive duration from ffmpeg log or range
+      let durationMs = rangeEndSec !== null ? Math.round(rangeEndSec * 1000) : 0;
+      if (rangeEndSec === null) {
+        const dm = sdLog.match(/Duration:\s*(\d+):(\d+):([\d.]+)/);
+        if (dm) {
+          durationMs = Math.round((Number(dm[1]) * 3600 + Number(dm[2]) * 60 + parseFloat(dm[3])) * 1000);
+        }
+      }
+      if (pendingStartMs !== null && durationMs > pendingStartMs) {
+        silences.push({ start_ms: pendingStartMs, end_ms: durationMs, duration_ms: durationMs - pendingStartMs });
+      }
+
+      // Invert silences into speech intervals
+      const speech = [];
+      let cursor = rangeStartMs;
+      for (const s of silences) {
+        if (s.start_ms > cursor) {
+          speech.push({ start_ms: cursor, end_ms: s.start_ms, duration_ms: s.start_ms - cursor });
+        }
+        cursor = Math.max(cursor, s.end_ms);
+      }
+      if (durationMs > cursor) {
+        speech.push({ start_ms: cursor, end_ms: durationMs, duration_ms: durationMs - cursor });
+      }
+
+      // 2. Optional compact RMS amplitude envelope ([[t_ms, level_0_100], ...])
+      let envelope = null;
+      if (includeEnvelope) {
+        const sampleRate = 8000;
+        const pcmArgs = ['-v', 'error'];
+        if (hasRange) pcmArgs.push('-ss', String(rangeStartSec), '-to', String(rangeEndSec));
+        pcmArgs.push('-i', videoPath, '-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 's16le', 'pipe:1');
+        const pcmRes = spawnSync(ffmpeg, pcmArgs, { maxBuffer: 64 * 1024 * 1024, timeout: 120000 });
+        if (pcmRes.status === 0 && pcmRes.stdout && pcmRes.stdout.length >= 2) {
+          const buf = pcmRes.stdout;
+          const totalSamples = Math.floor(buf.length / 2);
+          const samplesPerBucket = Math.max(1, Math.round((sampleRate * bucketMs) / 1000));
+          const rawRms = [];
+          let maxRms = 1e-6;
+          for (let off = 0; off < totalSamples; off += samplesPerBucket) {
+            const end = Math.min(totalSamples, off + samplesPerBucket);
+            let sumSq = 0;
+            for (let i = off; i < end; i++) {
+              const v = buf.readInt16LE(i * 2) / 32768;
+              sumSq += v * v;
+            }
+            const rms = Math.sqrt(sumSq / Math.max(1, end - off));
+            rawRms.push(rms);
+            if (rms > maxRms) maxRms = rms;
+          }
+          // Cap full-video envelope resolution to keep JSON compact (~2,000 points max when written inline)
+          const maxInlinePoints = args.output_path ? 20000 : 1500;
+          const stride = Math.max(1, Math.ceil(rawRms.length / maxInlinePoints));
+          envelope = [];
+          for (let i = 0; i < rawRms.length; i += stride) {
+            const tMs = rangeStartMs + Math.round((i * samplesPerBucket * 1000) / sampleRate);
+            let peak = 0;
+            for (let k = i; k < Math.min(rawRms.length, i + stride); k++) {
+              if (rawRms[k] > peak) peak = rawRms[k];
+            }
+            envelope.push([tMs, Math.round((peak / maxRms) * 100)]);
+          }
+        }
+      }
+
+      const payload = {
+        ok: true,
+        video_path: videoPath,
+        range_ms: [rangeStartMs, durationMs],
+        noise_db: noiseDb,
+        min_silence_ms: minSilenceMs,
+        bucket_ms: bucketMs,
+        speech_count: speech.length,
+        silence_count: silences.length,
+        speech,
+        silences,
+        ...(envelope ? { envelope_points: envelope.length, envelope } : {}),
+      };
+
+      if (args.output_path) {
+        const outPath = path.resolve(args.output_path);
+        fs.writeFileSync(outPath, JSON.stringify(payload), 'utf8');
+        return {
+          ok: true,
+          output_path: outPath,
+          range_ms: payload.range_ms,
+          speech_count: speech.length,
+          silence_count: silences.length,
+          envelope_points: envelope ? envelope.length : 0,
+        };
+      }
+      return payload;
     }
 
     case 'transcribe_video': {
